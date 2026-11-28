@@ -356,7 +356,11 @@ pub fn segment_closest_points(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f
             }
             // Refine when nearly parallel so endpoint-interior minima are not missed
             if denom <= 1e-12 * a * e {
-                let mut best = (s_val, t_val, (p1 + d1 * s_val - (p2 + d2 * t_val)).norm_sq());
+                let mut best = (
+                    s_val,
+                    t_val,
+                    (p1 + d1 * s_val - (p2 + d2 * t_val)).norm_sq(),
+                );
                 for cand_s in [0.0, 1.0] {
                     let ct = ((b * cand_s + f) / e).clamp(0.0, 1.0);
                     let dist2 = (p1 + d1 * cand_s - (p2 + d2 * ct)).norm_sq();
@@ -420,57 +424,93 @@ pub fn project_point_onto_planes_checked(
 /// Times at which a quadratic can vanish on the sweep. Candidate times are
 /// checked geometrically by the caller, so extra roots at roundoff are harmless.
 fn quadratic_roots(a: f64, b: f64, c: f64, times: &mut Vec<f64>) {
-    let disc = b*b - 4.*a*c;
-    if disc < -1e-14 * (b*b + (4.*a*c).abs()) { return; }
+    let disc = b * b - 4. * a * c;
+    if disc < -1e-14 * (b * b + (4. * a * c).abs()) {
+        return;
+    }
     let q = -0.5 * (b + disc.max(0.).sqrt().copysign(b));
-    if a != 0. { times.push(q / a); }
-    if q != 0. { times.push(c / q); }
+    if a != 0. {
+        times.push(q / a);
+    }
+    if q != 0. {
+        times.push(c / q);
+    }
 }
 
 /// First geometric intersection of two chords with linearly moving endpoints,
 /// in fractional step time [0, 1]. Handles planar and collinear sweeps as well.
 /// A zero time signals a contact already present at the start.
 pub(crate) fn swept_intersection(
-    a: [Vec3; 2], da: [Vec3; 2], b: [Vec3; 2], db: [Vec3; 2],
+    a: [Vec3; 2],
+    da: [Vec3; 2],
+    b: [Vec3; 2],
+    db: [Vec3; 2],
 ) -> Option<f64> {
     for k in 0..3 {
         let bounds = |p: [Vec3; 2], d: [Vec3; 2]| {
-            let ends = [p[0].0[k], p[1].0[k], (p[0]+d[0]).0[k], (p[1]+d[1]).0[k]];
-            (ends.iter().copied().fold(f64::INFINITY, f64::min),
-             ends.iter().copied().fold(f64::NEG_INFINITY, f64::max))
+            let ends = [p[0].0[k], p[1].0[k], (p[0] + d[0]).0[k], (p[1] + d[1]).0[k]];
+            (
+                ends.iter().copied().fold(f64::INFINITY, f64::min),
+                ends.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            )
         };
         let (al, ah) = bounds(a, da);
         let (bl, bh) = bounds(b, db);
-        if ah < bl || bh < al { return None; }
+        if ah < bl || bh < al {
+            return None;
+        }
     }
-    let (u, du) = (a[1]-a[0], da[1]-da[0]);
-    let (v, dv) = (b[1]-b[0], db[1]-db[0]);
-    let (w, dw) = (b[0]-a[0], db[0]-da[0]);
-    let scale = u.norm().max(v.norm()).max(w.norm()).max(du.norm()).max(dv.norm()).max(dw.norm()).max(1.);
+    let (u, du) = (a[1] - a[0], da[1] - da[0]);
+    let (v, dv) = (b[1] - b[0], db[1] - db[0]);
+    let (w, dw) = (b[0] - a[0], db[0] - da[0]);
+    let scale = u
+        .norm()
+        .max(v.norm())
+        .max(w.norm())
+        .max(du.norm())
+        .max(dv.norm())
+        .max(dw.norm())
+        .max(1.);
     let tol = 1e-10 * scale;
-    let distance = |t: f64| segment_closest_points(a[0]+da[0]*t, a[1]+da[1]*t,
-                                                   b[0]+db[0]*t, b[1]+db[1]*t).2;
-    if distance(0.) <= tol { return Some(0.); }
+    let distance = |t: f64| {
+        segment_closest_points(
+            a[0] + da[0] * t,
+            a[1] + da[1] * t,
+            b[0] + db[0] * t,
+            b[1] + db[1] * t,
+        )
+        .2
+    };
+    if distance(0.) <= tol {
+        return Some(0.);
+    }
     let n = u.cross(v);
     let dn = du.cross(v) + u.cross(dv);
     let ddn = du.cross(dv);
-    let c = [w.dot(n), dw.dot(n)+w.dot(dn), dw.dot(dn)+w.dot(ddn), dw.dot(ddn)];
+    let c = [
+        w.dot(n),
+        dw.dot(n) + w.dot(dn),
+        dw.dot(dn) + w.dot(ddn),
+        dw.dot(ddn),
+    ];
     let mut times = vec![1.];
     if c.iter().all(|x| x.abs() < 1e-13 * scale.powi(3)) {
         // In a coplanar sweep, first contact involves an endpoint. In the
         // collinear limit the two 1D intervals first touch at two endpoints.
-        for (p, dp, q, dq) in [(a,da,b,db), (b,db,a,da)] {
-            let edge = q[1]-q[0];
-            let de = dq[1]-dq[0];
+        for (p, dp, q, dq) in [(a, da, b, db), (b, db, a, da)] {
+            let edge = q[1] - q[0];
+            let de = dq[1] - dq[0];
             for i in 0..2 {
-                let r = p[i]-q[0];
-                let dr = dp[i]-dq[0];
-                let coeff = [r.cross(edge), dr.cross(edge)+r.cross(de), dr.cross(de)];
+                let r = p[i] - q[0];
+                let dr = dp[i] - dq[0];
+                let coeff = [r.cross(edge), dr.cross(edge) + r.cross(de), dr.cross(de)];
                 for k in 0..3 {
                     quadratic_roots(coeff[2].0[k], coeff[1].0[k], coeff[0].0[k], &mut times);
                     for j in 0..2 {
-                        let speed = dp[i].0[k]-dq[j].0[k];
-                        if speed != 0. { times.push((q[j].0[k]-p[i].0[k])/speed); }
+                        let speed = dp[i].0[k] - dq[j].0[k];
+                        if speed != 0. {
+                            times.push((q[j].0[k] - p[i].0[k]) / speed);
+                        }
                     }
                 }
             }
@@ -478,24 +518,33 @@ pub(crate) fn swept_intersection(
     } else {
         // The four endpoints are coplanar at intersection. Bracket every root
         // of the cubic scalar triple product between consecutive extrema.
-        let f = |t: f64| ((c[3]*t+c[2])*t+c[1])*t+c[0];
+        let f = |t: f64| ((c[3] * t + c[2]) * t + c[1]) * t + c[0];
         let mut knots = vec![0., 1.];
-        quadratic_roots(3.*c[3], 2.*c[2], c[1], &mut knots);
+        quadratic_roots(3. * c[3], 2. * c[2], c[1], &mut knots);
         knots.retain(|t| (0.0..=1.0).contains(t));
         knots.sort_by(f64::total_cmp);
         times.extend_from_slice(&knots);
         for pair in knots.windows(2) {
             let (mut l, mut h) = (pair[0], pair[1]);
             let sign = f(l).is_sign_positive();
-            if sign == f(h).is_sign_positive() { continue; }
-            for _ in 0..52 {
-                let m = (l+h)*0.5;
-                if f(m).is_sign_positive() == sign { l = m; } else { h = m; }
+            if sign == f(h).is_sign_positive() {
+                continue;
             }
-            times.push((l+h)*0.5);
+            for _ in 0..52 {
+                let m = (l + h) * 0.5;
+                if f(m).is_sign_positive() == sign {
+                    l = m;
+                } else {
+                    h = m;
+                }
+            }
+            times.push((l + h) * 0.5);
         }
     }
-    times.into_iter().filter(|&t| t > 0. && t <= 1. && distance(t) <= tol).min_by(f64::total_cmp)
+    times
+        .into_iter()
+        .filter(|&t| t > 0. && t <= 1. && distance(t) <= tol)
+        .min_by(f64::total_cmp)
 }
 
 #[cfg(test)]
@@ -506,12 +555,17 @@ mod sweep_tests {
         let a = [-Vec3::X, Vec3::X];
         let zeros = [Vec3::ZERO; 2];
         for (b, db) in [
-            ([Vec3::Z-Vec3::Y, Vec3::Z+Vec3::Y], [-2.*Vec3::Z; 2]),
-            ([3.*Vec3::X-Vec3::Y, 3.*Vec3::X+Vec3::Y], [-4.*Vec3::X; 2]),
-            ([3.*Vec3::X, 5.*Vec3::X], [-4.*Vec3::X; 2]),
+            ([Vec3::Z - Vec3::Y, Vec3::Z + Vec3::Y], [-2. * Vec3::Z; 2]),
+            (
+                [3. * Vec3::X - Vec3::Y, 3. * Vec3::X + Vec3::Y],
+                [-4. * Vec3::X; 2],
+            ),
+            ([3. * Vec3::X, 5. * Vec3::X], [-4. * Vec3::X; 2]),
         ] {
-            assert!((swept_intersection(a,zeros,b,db).unwrap()-0.5).abs() < 1e-10);
+            assert!((swept_intersection(a, zeros, b, db).unwrap() - 0.5).abs() < 1e-10);
         }
-        assert!(swept_intersection(a,zeros,[Vec3::Z-Vec3::Y,Vec3::Z+Vec3::Y],zeros).is_none());
+        assert!(
+            swept_intersection(a, zeros, [Vec3::Z - Vec3::Y, Vec3::Z + Vec3::Y], zeros).is_none()
+        );
     }
 }

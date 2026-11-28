@@ -132,6 +132,28 @@ mod tests {
     }
 
     #[test]
+    fn integrated_pk_matches_axial_energy_gradient() {
+        let axis = B.to_cartesian();
+        let g = 0.002;
+        // In a frame with z parallel to b: sigma_xz=g*x/2, sigma_yz=g*y/2,
+        // sigma_zz=-g*z. The symmetric stress has zero divergence.
+        let stress = |x: Vec3| {
+            let z = x.dot(axis);
+            Mat3::sym_outer(x - axis * z, axis) * (0.5 * g) - Mat3::outer(axis, axis) * (g * z)
+        };
+        for sign in [-1, 1] {
+            let net = build_prismatic_hexagon(axis * 3., B, R, sign);
+            let force = net.segments().iter().fold(Vec3::ZERO, |sum, s| {
+                let (p, q) = (net.node(s.u).pos, net.node(s.v).pos);
+                sum + stress((p + q) * 0.5)
+                    .mul_vec(s.b.to_cartesian())
+                    .cross(q - p)
+            });
+            assert!((force - axis * (g * prismatic_volume(&net))).norm() < 1e-12);
+        }
+    }
+
+    #[test]
     fn uniform_shear_tilts_but_dipole_field_transports_the_loop() {
         let axis = B.to_cartesian();
         let mut net = build_prismatic_hexagon(Vec3::ZERO, B, R, 1);
