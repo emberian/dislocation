@@ -39,8 +39,9 @@ The temperature for an input ratio $g=\Gamma/\Gamma_M$ is
 $T=1/(g\Gamma_M)$. In the Caplan–Yaacoub melt fit, the screening argument is
 $k=n^{-1/3}/\lambda_e$, so
 $\Gamma_M=175.7e^k/(1+k+k^2/2)$. This gives the input thermal scale for a
-single-species carbon crystal. Annealing and defect diffusion need their own
-trajectory evidence. [Caplan & Yaacoub, Eq. 2](https://arxiv.org/pdf/2409.07513)
+single-species carbon crystal. Here $k=0.54144$ and $\Gamma_M=178.871$.
+The input temperatures are 0.0050824, 0.0037271 and 0.0018635 for
+ratios 1.1, 1.5 and 3.0, respectively. [Caplan & Yaacoub, Eq. 2](https://arxiv.org/pdf/2409.07513)
 
 Large-cell inputs use the periodic screened Ewald decomposition. For splitting
 parameter $g_E$, the short-range potential is the sum of
@@ -50,7 +51,9 @@ The generated LAMMPS style includes its finite zero mode, self term, and
 screened virial. The real-space table uses the analytic force, $g_E=0.48$ and
 $r_c=8.4a_i$. The calibration also compares the accelerated forces, energy per
 ion and all six virial components with direct summation on the same distorted
-and sheared crystal.
+and sheared crystal. A longitudinal BCC displacement at $q=2\pi/(10a_0)$
+provides a further frequency check through its projected force and eight NVE
+steps against the harmonic lattice sum.
 
 ## Reproduction
 
@@ -83,6 +86,10 @@ mkdir screw prismatic-hot
 (cd prismatic-hot && python "$SCRIPTS/experiment.py" prismatic \
   --calibration ../calibration --ensemble thermal --ratio 1.1 --eta 0.02)
 ```
+
+The full sequence of independent zero-temperature, thermal and finite-size
+runs is in [campaign.sh](yukawa/campaign.sh). Start it in the same compute
+directory as the completed calibration.
 
 ## Reading the defect observables
 
