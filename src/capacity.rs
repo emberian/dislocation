@@ -1030,6 +1030,7 @@ pub enum Outcome {
     Core,
     Unresolved,
     Invalid,
+    OutsideAlphabet,
 }
 
 fn dt(net: &DislocationNet) -> f64 {
@@ -1041,11 +1042,16 @@ fn dt(net: &DislocationNet) -> f64 {
     (shortest * 0.14).clamp(0.5, 100.)
 }
 
-fn valid(net: &DislocationNet) -> bool {
-    net.check_invariants().is_ok()
-        && net.segments().iter().all(|s| {
-            !s.plane.is_unconstrained() && (s.b.is_glissile_111() || s.b.is_junction_100())
-        })
+fn check_state(net: &DislocationNet) -> Result<(), Outcome> {
+    net.check_invariants().map_err(|_| Outcome::Invalid)?;
+    if net
+        .segments()
+        .iter()
+        .any(|s| s.plane.is_unconstrained() || !(s.b.is_glissile_111() || s.b.is_junction_100()))
+    {
+        return Err(Outcome::OutsideAlphabet);
+    }
+    Ok(())
 }
 
 fn relax(
@@ -1058,8 +1064,8 @@ fn relax(
     let mut residual = f64::INFINITY;
     for _ in 0..max_steps {
         net.step(Mat3::ZERO, p, dt(net));
-        if !valid(net) {
-            return (Outcome::Invalid, f64::NAN);
+        if let Err(outcome) = check_state(net) {
+            return (outcome, f64::NAN);
         }
         let (s, min_len) = signature(net);
         if initial.is_some_and(|init| !init.same(&s)) {
@@ -1071,6 +1077,9 @@ fn relax(
         // Evaluate at the corrected, post-reaction, remeshed coordinates.
         // step() leaves predictor velocities on old nodes and zeros on new ones.
         net.compute_forces_and_velocities(Mat3::ZERO, p);
+        if net.nodes.iter().flatten().any(|n| !n.vel.is_finite()) {
+            return (Outcome::Invalid, f64::NAN);
+        }
         residual = net
             .nodes
             .iter()
@@ -1146,6 +1155,38 @@ pub fn seed_classes(seeds: &[Seed]) -> Vec<(usize, usize)> {
 }
 
 impl Seed {
+    /// Signed relaxation-volume proxy in Burgers-length units cubed.
+    pub fn prismatic_volume(&self) -> f64 {
+        self.net
+            .segments()
+            .into_iter()
+            .map(|s| {
+                s.b.to_cartesian()
+                    .dot(self.net.node(s.u).pos.cross(self.net.node(s.v).pos))
+                    * 0.5
+            })
+            .sum()
+    }
+
+    pub fn metadata(&self) -> (usize, usize, Vec<i32>) {
+        let s = signature(&self.net).0;
+        let locked = self
+            .net
+            .nodes
+            .iter()
+            .flatten()
+            .filter(|n| {
+                let normals: Vec<_> = n
+                    .arms
+                    .iter()
+                    .filter_map(|a| a.plane.unit_normal())
+                    .collect();
+                nullspace_projector(&normals).0 == 3
+            })
+            .count();
+        (s.edges.len(), locked, s.links)
+    }
+
     pub fn physical_vertices(&self) -> usize {
         self.net
             .active_node_ids()
@@ -1169,7 +1210,14 @@ fn stresses() -> [Mat3; 6] {
     all.map(|s| s * (1. / 2f64.sqrt()))
 }
 
-pub fn pulse(t: &Trial, axis: usize, sign: f64, seeds: &[Seed], steps: usize) -> (Outcome, String) {
+pub fn pulse(
+    t: &Trial,
+    axis: usize,
+    amplitude: f64,
+    duration: f64,
+    seeds: &[Seed],
+    steps: usize,
+) -> (Outcome, String) {
     assert_eq!(t.status, Outcome::Arrest);
     let (a, b) = REGIMES[t.regime];
     let p = SimParams {
@@ -1179,8 +1227,8 @@ pub fn pulse(t: &Trial, axis: usize, sign: f64, seeds: &[Seed], steps: usize) ->
         ..SimParams::default()
     };
     let mut net = t.net.clone();
-    let target = net.time + 300.;
-    let stress = stresses()[axis] * (0.035 * sign);
+    let target = net.time + duration;
+    let stress = stresses()[axis] * amplitude;
     let mut complete = false;
     for _ in 0..steps {
         let left = target - net.time;
@@ -1189,8 +1237,8 @@ pub fn pulse(t: &Trial, axis: usize, sign: f64, seeds: &[Seed], steps: usize) ->
             break;
         }
         net.step(stress, &p, dt(&net).min(left));
-        if !valid(&net) {
-            return (Outcome::Invalid, "-".into());
+        if let Err(outcome) = check_state(&net) {
+            return (outcome, "-".into());
         }
     }
     if !complete && net.time + 1e-7 < target {

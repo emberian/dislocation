@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 fn usage() -> ! {
-    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | embed from,to,bx,by,bz ... | relax [steps] | pulses [steps]");
+    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | embed from,to,bx,by,bz ... | seeds | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
     std::process::exit(2)
 }
 
@@ -52,18 +52,65 @@ fn main() {
                 cert.positions, cert.normals
             );
         }
+        Some("seeds") => {
+            println!("seed,class,frame_weight,V,E,rank3,link,volume_at_unit_scale");
+            let all = seeds();
+            for (s, (c, w)) in all.iter().zip(seed_classes(&all)) {
+                let (e, rank, links) = s.metadata();
+                println!(
+                    "{},{},{},{},{e},{rank},{links:?},{:.9}",
+                    s.name,
+                    all[c].name,
+                    w,
+                    s.physical_vertices(),
+                    s.prismatic_volume()
+                );
+            }
+        }
         Some(cmd @ ("relax" | "pulses")) => {
             let steps = args
                 .get(2)
                 .map_or(1200, |x| x.parse().expect("integer step budget"));
             let seeds = seeds();
             let classes = seed_classes(&seeds);
+            let get = |i: usize, default: &str| {
+                args.get(i)
+                    .map(String::as_str)
+                    .unwrap_or(default)
+                    .to_owned()
+            };
+            let (scale_p, regime_p, amplitude, duration, filter) = if cmd == "pulses" {
+                (
+                    get(3, "30").parse::<usize>().unwrap(),
+                    get(4, "4").parse::<usize>().unwrap(),
+                    get(5, "0.035").parse::<f64>().unwrap(),
+                    get(6, "300").parse::<f64>().unwrap(),
+                    args.get(7),
+                )
+            } else {
+                (30, 4, 0.035, 300., args.get(3))
+            };
+            assert!(
+                [30, 60, 120].contains(&scale_p)
+                    && regime_p < REGIMES.len()
+                    && amplitude.is_finite()
+                    && duration.is_finite()
+                    && duration > 0.
+            );
+            if let Some(name) = filter {
+                assert!(seeds.iter().any(|s| &s.name == name), "unknown seed");
+            }
             let mut tasks = Vec::new();
             for (i, s) in seeds.iter().enumerate() {
+                if filter.is_some_and(|f| f != &s.name) {
+                    continue;
+                }
                 for scale in [30, 60, 120] {
                     for regime in 0..REGIMES.len() {
                         if cmd == "relax"
-                            || (scale == 30 && regime == 4 && s.physical_vertices() <= 4)
+                            || (scale == scale_p
+                                && regime == regime_p
+                                && s.physical_vertices() <= 4)
                         {
                             tasks.push((i, scale, regime));
                         }
@@ -102,7 +149,8 @@ fn main() {
                         } else if t.status == Outcome::Arrest {
                             for axis in 0..6 {
                                 for sign in [-1., 1.] {
-                                    let (status, dest) = pulse(&t, axis, sign, &seeds, steps);
+                                    let (status, dest) =
+                                        pulse(&t, axis, amplitude * sign, duration, &seeds, steps);
                                     println!("{},{axis},{sign},{status:?},{dest}", t.name);
                                 }
                             }
