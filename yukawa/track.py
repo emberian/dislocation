@@ -61,32 +61,34 @@ def circuits(frac, lengths, axes):
     jitter = np.random.default_rng(7137).uniform(-1e-9,1e-9,(len(pos),3))
     triangulation = Delaunay(cloud+jitter[ids])
     tets = triangulation.simplices
-    centers = cloud[tets].mean(axis=1)
+    centers = sum(cloud[tets[:,i]] for i in range(4))/4
     inside = np.flatnonzero(((centers>=0)&(centers<lengths)).all(axis=1))
     links = []
-    for opposite in range(4):
-        face = [i for i in range(4) if i!=opposite]
-        vertices = cloud[tets[inside][:,face]]
-        bonds = np.roll(vertices,-1,axis=1)-vertices
-        bvec = translation(bonds@axes).sum(axis=1)
-        active = np.flatnonzero(np.any(bvec!=0,axis=1))
-        for i in active:
-            a = inside[i]
-            b = triangulation.neighbors[a,opposite]
-            if b<0:
-                raise ValueError("Incomplete periodic face")
-            first,second = tuple(sorted(ids[tets[a]])),tuple(sorted(ids[tets[b]]))
-            if first>=second:
-                continue
-            burger = bvec[i]
-            # Orient the dual link by the circuit's right-hand rule. A
-            # common crystallographic b sign then gives a continuous line.
-            normal=np.cross(vertices[i,1]-vertices[i,0],vertices[i,2]-vertices[i,0])
-            sense=1 if np.dot(normal,centers[b]-centers[a])>0 else -1
-            if burger[np.flatnonzero(burger)[0]]<0:
-                burger = -burger
-                sense = -sense
-            links.append((first,second,tuple(burger.tolist()), centers[a],centers[b],sense))
+    # Six bond mappings serve all four faces of a tetrahedron. Bound
+    # scratch storage independently of the number of ions in a wide cell.
+    for offset in range(0,len(inside),12000):
+        block=inside[offset:offset+12000]
+        vertices=cloud[tets[block]]
+        bond={(i,j):translation((vertices[:,j]-vertices[:,i])@axes)
+              for i,j in itertools.combinations(range(4),2)}
+        for opposite in range(4):
+            u,v,w=[j for j in range(4) if j!=opposite]
+            bvec=bond[u,v]+bond[v,w]-bond[u,w]
+            for i in np.flatnonzero(np.any(bvec!=0,axis=1)):
+                a=block[i]
+                b=triangulation.neighbors[a,opposite]
+                if b<0:
+                    raise ValueError("Incomplete periodic face")
+                first,second=tuple(sorted(ids[tets[a]])),tuple(sorted(ids[tets[b]]))
+                if first>=second:
+                    continue
+                burger=bvec[i]
+                normal=np.cross(vertices[i,v]-vertices[i,u],vertices[i,w]-vertices[i,u])
+                sense=1 if np.dot(normal,centers[b]-centers[a])>0 else -1
+                if burger[np.flatnonzero(burger)[0]]<0:
+                    burger=-burger
+                    sense=-sense
+                links.append((first,second,tuple(burger.tolist()),centers[a].copy(),centers[b].copy(),sense))
     return links
 
 
