@@ -79,9 +79,14 @@ def circuits(frac, lengths, axes):
             if first>=second:
                 continue
             burger = bvec[i]
+            # Orient the dual link by the circuit's right-hand rule. A
+            # common crystallographic b sign then gives a continuous line.
+            normal=np.cross(vertices[i,1]-vertices[i,0],vertices[i,2]-vertices[i,0])
+            sense=1 if np.dot(normal,centers[b]-centers[a])>0 else -1
             if burger[np.flatnonzero(burger)[0]]<0:
                 burger = -burger
-            links.append((first,second,tuple(burger.tolist()), centers[a],centers[b]))
+                sense = -sense
+            links.append((first,second,tuple(burger.tolist()), centers[a],centers[b],sense))
     return links
 
 
@@ -114,7 +119,30 @@ def describe(links,lengths):
         orientation = (tangent*w[:,None]).T@tangent/w.sum()
         cov = (dr*w[:,None]).T@dr/w.sum()
         vals,vecs = np.linalg.eigh(cov)
-        records.append(dict(length_b=float(w.sum()/B),center_b=(center/B).tolist(),
+        directed=d*np.array([v[5] for v in group])[:,None]
+        winding=np.sum(directed,axis=0)/lengths
+        degree=defaultdict(int)
+        for v in group:
+            for node in v[:2]:
+                degree[node]+=1
+        area=None
+        if all(count==2 for count in degree.values()) and np.max(abs(winding))<1e-6:
+            # Unwrap along the circuit, including loops that cross a box face.
+            adjacency=defaultdict(list)
+            for v,delta in zip(group,directed):
+                start,end=(v[0],v[1]) if v[5]>0 else (v[1],v[0])
+                adjacency[start].append((end,delta))
+            node=next(iter(degree))
+            r=np.zeros(3)
+            avec=np.zeros(3)
+            for _ in group:
+                if len(adjacency[node])!=1:
+                    raise ValueError("Inconsistent oriented Burgers circuit")
+                node,delta=adjacency[node][0]
+                avec+=np.cross(r,delta)
+                r+=delta
+            area=(avec/(2*B**2)).tolist()
+        records.append(dict(winding=winding.tolist(),area_vector_b2=area,length_b=float(w.sum()/B),center_b=(center/B).tolist(),
             rms_b=spread.tolist(),gyration_b=np.sqrt(np.maximum(vals,0)).tolist(),
             thin_axis=vecs[:,0].tolist(),tangent_diagonal=orientation.diagonal().tolist(),
             links=len(group)))
@@ -127,8 +155,12 @@ def measure(path, reference, kind):
     links = circuits(frac,lengths,axes)
     families=defaultdict(list)
     incident=defaultdict(list)
+    balance=defaultdict(lambda:np.zeros(3,dtype=int))
     for link in links:
         a,b,burg,*_=link
+        flux=np.asarray(burg)*link[5]
+        balance[a]+=flux
+        balance[b]-=flux
         families[burg].append(link)
         incident[a].append(burg)
         incident[b].append(burg)
@@ -161,7 +193,7 @@ def measure(path, reference, kind):
     if kind=="screw":
         from screw_core import screw_map
         extra["screw_circuits"]=screw_map(frac,reference)
-    return dict(**extra,step=step, atoms=len(frac), crystal_order=np.abs(phase).tolist(),
+    return dict(**extra,unbalanced_nodes=sum(bool(np.any(v)) for v in balance.values()),step=step, atoms=len(frac), crystal_order=np.abs(phase).tolist(),
                 unoccupied=int(np.sum(occ==0)),excess=int(np.maximum(occ-1,0).sum()),
                 families=families_out,junctions=junctions,open_ends=sum(len(v)==1 for v in incident.values()))
 

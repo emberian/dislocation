@@ -1,13 +1,14 @@
 """Athermal shear scans or a finite-temperature MD trajectory in a new directory."""
 import argparse
 import csv
+import itertools
 import json
 import math
 from pathlib import Path
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from model import B, CARBON, N_ION, WP, gamma_m, potential, run_lmp, start
-from seed import make, unit
+from model import B, CARBON, N_ION, gamma_m, potential, run_lmp, start
+from seed import make, unit, TRANSLATIONS
 from track import measure
 
 DUMP = "id xs ys zs"
@@ -79,8 +80,26 @@ def line_motion(before, after, kind, lengths):
     d-=box*np.rint(d/box)
     src,dst=linear_sum_assignment(np.linalg.norm(d,axis=2))
     moves=d[src,dst]
+    planes=[]
+    axes=np.array([unit(t) for t in TRANSLATIONS])
+    for displacement in moves:
+        if np.linalg.norm(displacement)<.75:
+            planes.append(None)
+            continue
+        normal=unit(np.cross(axes[line],displacement@axes[trans]))
+        alternatives=[]
+        for family,indices in [("110",(0,1,1)),("112",(1,1,2))]:
+            normals={tuple(a*b for a,b in zip(perm,signs))
+                     for perm in itertools.permutations(indices)
+                     for signs in itertools.product((-1,1),repeat=3)}
+            for hkl in normals:
+                if sum(hkl)==0:
+                    angle=math.degrees(math.acos(min(1,abs(unit(hkl)@normal))))
+                    alternatives.append((angle,family,hkl))
+        angle,family,hkl=min(alternatives)
+        planes.append(dict(family=family,normal=hkl,angular_error_deg=angle))
     return dict(status="four lines",transverse_axes=trans,displacement_b=moves.tolist(),
-                median_b=float(np.median(np.linalg.norm(moves,axis=1))))
+                nearest_glide_planes=planes,median_b=float(np.median(np.linalg.norm(moves,axis=1))))
 
 
 def main():
@@ -90,6 +109,7 @@ def main():
     p.add_argument("--ensemble",choices=["athermal","thermal"],default="athermal")
     p.add_argument("--repeats",nargs=3,type=int)
     p.add_argument("--radius",type=float,default=8)
+    p.add_argument("--junction",choices=["loops","lines"],default="loops")
     p.add_argument("--ratio",type=float,default=1.1)
     p.add_argument("--eta",type=float,default=0)
     p.add_argument("--seed",type=int,default=372881)
@@ -109,7 +129,7 @@ def main():
     constants=list(csv.DictReader((args.calibration/"elastic.csv").open()))
     mod=next(r for r in constants if r["case"]=="carbon-mesh")
     kind=args.kind
-    lengths=make(kind,tuple(args.repeats) if args.repeats else None,args.radius)
+    lengths=make(kind,tuple(args.repeats) if args.repeats else None,args.radius,args.junction)
     ref=np.load("reference.npz")
     base=start()+"\nread_data seed.data\nmass 1 1\n"+potential(CARBON,lengths,spacing=args.spacing)
     base+=f"\nthermo 100\nthermo_style custom {STATS}\nthermo_modify norm yes flush yes\ntimestep 0.09\n"
@@ -138,6 +158,9 @@ def main():
     relaxed=save_observations(run_lmp("relax","\n".join(cmds)),kind,ref)[-1]
     if kind not in ("edge","screw","junction"):
         return
+    if relaxed["max_force_component"]>2e-6:
+        print("Zero-load force tolerance unresolved",flush=True)
+        return
     if kind=="junction" and not any(j["nodes_with_both_parents"]>=2 for j in relaxed["junctions"]):
         print("No two-ended [100] junction after relaxation",flush=True)
         return
@@ -159,13 +182,21 @@ def main():
                  relaxed_stress=obs[1]["stress"],max_force_component=obs[1]["max_force_component"])
         if kind=="junction":
             res["two_ended"]=any(j["nodes_with_both_parents"]>=2 for j in obs[1]["junctions"])
+            intact=[j for j in obs[1]["junctions"] if j["nodes_with_both_parents"]>=2]
+            if intact:
+                initial=max((j for j in relaxed["junctions"] if j["nodes_with_both_parents"]>=2),
+                            key=lambda j:j["length_b"])
+                current=max(intact,key=lambda j:j["length_b"])
+                move=np.array(current["center_b"])-initial["center_b"]
+                move-=lengths/B*np.rint(move*B/lengths)
+                res.update(junction_length_b=current["length_b"],center_shift_b=float(np.linalg.norm(move)))
             happened=not res["two_ended"]
         else:
             res.update(line_motion(relaxed,obs[1],kind,lengths))
             happened=res["status"]!="four lines" or res["median_b"]>=1.
         with path.open("a") as f:
             f.write(json.dumps(res)+"\n")
-        if happened:
+        if happened or res["max_force_component"]>2e-6:
             break
         previous=name
 

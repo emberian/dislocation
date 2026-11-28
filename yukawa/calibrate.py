@@ -75,7 +75,7 @@ if __name__ == "__main__":
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(["case","kappa_ai","cutoff_lambda","strain","b11","c44","A","mu_eff"])
         for name,k in [("hh",HH),("carbon",CARBON)]:
-            cases = [("6a0",6*A0), ("10lambda",10/k), ("13.9lambda",13.9/k),
+            cases = [("5.95a0",5.95*A0), ("10lambda",10/k), ("13.9lambda",13.9/k),
                      ("18lambda",18/k), ("mesh",None)]
             for suffix,cut in cases:
                 row = elastic(name+"-"+suffix,k,cut)

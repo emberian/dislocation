@@ -87,7 +87,37 @@ def disk(r, center, normal, burgers, radius):
     return omega[:,None]*np.asarray(burgers)/(4*np.pi)
 
 
-def make(kind, repeats=None, radius_b=8):
+def crossed_ribbons(pos,lengths):
+    """Two through-going edge dipoles; cubic translations preserve both cuts."""
+    if not np.allclose(lengths,lengths[0]):
+        raise ValueError("Periodic intersecting ribbons require a cubic cell")
+    center = lengths/2 + A0*np.array([.093,.137,.211])
+    displacement = np.zeros_like(pos)
+    for bvec,nvec,orientation in [([1,1,1],[1,-1,0],1),([1,-1,-1],[1,0,1],-1)]:
+        m,n = unit(bvec),unit(nvec)
+        w,h = lengths[0]/np.linalg.norm(bvec),lengths[0]/np.linalg.norm(nvec)
+        x=(pos-center)@m
+        y=(pos-center)@n
+        x-=w*np.floor(x/w+.5)
+        y-=h*np.floor(y/h+.5)
+        u=np.zeros(len(x))
+        v=np.zeros(len(x))
+        nu=.32
+        for cx,sign in [(0,1),(w/2,-1)]:
+            angle=2*np.pi*(x-cx)/w
+            for image in range(-5,6):
+                z=2*np.pi*(y-image*h)/w
+                den=np.cosh(z)-np.cos(angle)
+                u+=sign*(np.angle(np.sin((angle+1j*z)/2))
+                         +z*np.sin(angle)/(4*(1-nu)*den))
+                v+=sign*(-(1-2*nu)*np.log(den)+z*np.sinh(z)/den)/(4*(1-nu))
+        # The neutral pair has one-half-period disregistry along y.
+        u+=np.pi*y/h
+        displacement+=orientation*B/(2*np.pi)*(u[:,None]*m+v[:,None]*n)
+    return pos+displacement
+
+
+def make(kind, repeats=None, radius_b=8, junction="loops"):
     line = kind in ("screw","edge")
     if repeats is None:
         # Approximately square transverse section with multiple line repeats.
@@ -98,6 +128,8 @@ def make(kind, repeats=None, radius_b=8):
     radius = radius_b*B
     if line:
         pos = dipole(pos,lengths,kind=="screw")
+    elif kind=="junction" and junction=="lines":
+        pos=crossed_ribbons(pos,lengths)
     elif kind != "perfect":
         center = lengths/2 + A0*np.array([.093,.137,.211])
         b1 = A0*np.array([.5,.5,.5])
@@ -137,5 +169,5 @@ def make(kind, repeats=None, radius_b=8):
         np.savetxt(f,np.c_[np.arange(1,len(pos)+1),np.ones((len(pos),2)),
                             np.mod(pos,lengths)],fmt=["%d","%d","%d","%.13g","%.13g","%.13g"])
     Path("geometry.json").write_text(json.dumps(dict(kind=kind, repeats=repeats,
-        radius_b=radius_b,atoms=len(pos),lengths=lengths.tolist(),axes=axes.tolist()),indent=2)+"\n")
+        radius_b=radius_b,junction=junction,atoms=len(pos),lengths=lengths.tolist(),axes=axes.tolist()),indent=2)+"\n")
     return lengths
