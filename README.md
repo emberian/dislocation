@@ -7,6 +7,8 @@ A 1977 proposal for non-chemical life: in the crystalline core of a white dwarf,
 ## Where things are
 
 - `START.md`: the first hard problem and what to read first.
+- `SOURCES.md`: primary-source verification of Schneider (1977), Jones (2024), Frank & Read (1950), and white-dwarf Coulomb-crystal microphysics.
+- `REPLICATION.md`: choice of simulation level (3D nodal discrete dislocation dynamics vs. atomistic MD), concrete data structures and failure modes, and the operational definition of dislocation-pattern copying.
 - `sources/`: the finds this came from, as collected on 2026-11-27 in [nextember](https://github.com/emberian/nextember). Quoted posts are primary; the commentary around them is not.
 - `TERMINAL.md`: how to start a working session here.
 

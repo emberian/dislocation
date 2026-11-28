@@ -1,0 +1,134 @@
+# Level of Description and Concrete Definition of Dislocation Copying
+
+This document resolves the two design problems posed in `START.md`:
+1. **Level of description**: choosing between atomistic molecular dynamics (MD) and three-dimensional nodal discrete dislocation dynamics (DDD), with concrete data structures, asymptotic and wall-clock costs, and physical/numerical failure modes.
+2. **Definition of copying**: defining what a localized dislocation pattern is, when two patterns are equivalent, what distinguishes loop multiplication from 0-bit source self-reproduction and $k$-bit heritable replication, and how to search for self-copying patterns without baking artificial pinning or cellular-automaton rules into the substrate.
+
+---
+
+## 1. Level of Description: Why Nodal 3D DDD Is Required (and Why Neither Atomistics Nor 2D Suffices)
+
+### 1.1 The physical stress and length-scale window
+In a body-centered cubic (BCC) crystal with shear modulus $\mu$, Poisson ratio $\nu$, and primitive Burgers vector magnitude $b = \frac{\sqrt{3}}{2}a_0$ (for $\frac{1}{2}\langle 111 \rangle$ dislocations):
+- **Upper stress ceiling (bulk crystal stability)**: A defect-free BCC Coulomb crystal fails homogeneously by collective shear instability at $\tau_{\text{ideal}} \approx 0.05\,\mu\text{–}0.10\,\mu$ (Horowitz & Kadau 2009; Baiko 2024). Moreover, linked loops or sessile $\langle 100 \rangle$ junctions break/unzip at $\tau_{\text{unzip}} \sim (0.3\text{–}0.8)\,\mu b / L_{\text{junc}}$. Any non-destructive defect dynamics must operate at applied shear stresses $\tau \ll \tau_{\text{ideal}}$, specifically
+  $$\frac{\tau}{\mu} \in [5 \times 10^{-4},\; 1.5 \times 10^{-2}].$$
+- **Minimum source length scale**: A pinned dislocation segment of span $L$ activates as a Frank–Read source above
+  $$\tau_{\text{FR}}(L) \approx \frac{\mu b}{2\pi(1-\nu/2)L}\ln\!\left(\frac{L}{a}\right),$$
+  where $a \sim (1.5\text{–}3)\,b$ is the dislocation core radius. At $\tau/\mu = 5 \times 10^{-3}$, activation requires $L \gtrsim 120\,b$; at $\tau/\mu = 2 \times 10^{-3}$, $L \gtrsim 350\,b$.
+- **Minimum decoupling volume**: An emitted loop expands to width $\sim 3L$ before self-pinching behind its pinning posts, and two daughter patterns of characteristic size $L$ decouple elastically ($\sigma_{\text{int}} \sim \frac{\mu b}{2\pi R} \le 0.1\,\tau_{\text{FR}}$) only at separation $R \gtrsim 5L\text{–}10L$. Thus a minimal single-duplication domain spans linear size $D \approx 1500\,b\text{–}4000\,b$.
+
+### 1.2 Quantitative cost of atomistic MD in this window
+In a BCC crystal ($2$ ions per cubic cell of edge $a_0 = \frac{2}{\sqrt{3}}b$), a cubic box of edge $D = 2500\,b \approx 2165\,a_0$ contains
+$$N_{\text{ions}} = 2 \times (2165)^3 \approx 2.03 \times 10^{10}\text{ ions}.$$
+- **Short-range EAM/Lennard-Jones crystal** ($\sim 60$ neighbors/ion): one force step evaluates $\sim 6 \times 10^{11}$ pair interactions. Sub-sonic glide over $\Delta x \sim 1500\,b$ at $v \lesssim 0.05\,c_s$ takes $\gtrsim 3 \times 10^4\,b/c_s \sim 3 \times 10^5$ MD steps per stress cycle ($\sim 2 \times 10^{17}$ pair evaluations per candidate per cycle).
+- **Screened Coulomb (Yukawa) white-dwarf crystal** ($V(r) = \frac{Z^2 e^2}{r} e^{-r/\lambda_e}$): accurate shear moduli $b_{11}$ and $c_{44}$ require cutoff $r_c \ge 10\,\lambda_e \approx 30\,a_i$, giving $\sim 5400$ neighbors per ion (Horowitz & Hughto 2008; Horowitz & Kadau 2009) — another $100\times$ factor ($\sim 2 \times 10^{19}$ pair evaluations per candidate per cycle).
+
+Atomistic MD is therefore **8 to 11 orders of magnitude too expensive** to search over candidate topologies and driving protocols, though small-box MD ($10^4\text{–}10^7$ ions) remains the ground truth for calibrating $(\mu, \nu)$, core radius $a$, core energies $\epsilon_c$, Peierls barriers, and vacancy diffusion.
+
+### 1.3 Why 2D point-dislocation models and cellular automata shrink the question
+- **2D dislocation dynamics cannot represent the physics**: In 2D (straight parallel infinite lines piercing a plane), dislocation lines cannot curve, bow, pinch off closed loops, form Hopf links, undergo screw cross-slip, or zip 3D binary $\langle 100 \rangle$ junctions. Every mechanism proposed by Frank & Read (1950) and Schneider (1977) is strictly three-dimensional.
+- **Lattice cellular automata beg the question**: Replacing continuous nodal positions and $1/r$ Peach–Koehler elasticity with discrete Boolean update rules assumes signal restoration by fiat. The central physical problem is whether *dissipative continuum line elasticity with crystallographic slip constraints* supports discrete, heritable, self-copying states despite $1/r$ elastic crosstalk and line-tension collapse.
+
+### 1.4 Chosen level: 3D Nodal Discrete Dislocation Dynamics with Crystallographic Slip Constraints
+We adopt **3D nodal DDD** in the non-singular isotropic continuum formulation of Cai, Arsenlis, Weinberger & Bulatov (2006) and Arsenlis et al. (2007), specialized to **BCC crystallography** ($\frac{1}{2}\langle 111 \rangle$ glissile dislocations on $\{110\}$ planes reacting to form $\langle 100 \rangle$ junction dislocations) in an **open (infinite) elastic crystal** under spatially uniform, time-dependent external stress $\boldsymbol{\sigma}^{\text{ext}}(t)$.
+
+Working in infinite $\mathbb{R}^3$ (rather than a small periodic box) eliminates a major artifact documented in Arsenlis et al. (2007, §2.2): expanding loops wrapping around periodic boundaries and annihilating or colliding with their own periodic images, which could masquerade as self-interaction or destroy escaping radiation loops artificially.
+
+---
+
+## 2. Concrete Data Structures, Invariants, Costs, and Failure Modes
+
+### 2.1 Data structures
+1. **Exact crystallographic integers (zero-drift topology)**:
+   - `BurgersInt([i32; 3])`: Burgers vector in units of $\frac{1}{2}a_0$. Primitive glissile BCC vectors are the 8 signed permutations of $[\pm 1, \pm 1, \pm 1]$ ($\|\mathbf{b}\| = b$); binary sessile junction vectors are the 6 signed permutations of $[\pm 2, 0, 0]$ ($\|\mathbf{b}\| = \frac{2}{\sqrt{3}}b$), formed via reactions such as
+     $$[1, 1, 1] + [1, -1, -1] = [2, 0, 0] \qquad \left(\|\mathbf{b}_{\text{junc}}\|^2 = \tfrac{4}{3}b^2 < b^2 + b^2 = 2b^2\right).$$
+   - `PlaneInt([i32; 3])`: slip-plane Miller normal $\mathbf{n} \in \{(1,\bar{1},0), (1,1,0), (1,0,\bar{1}), (1,0,1), (0,1,\bar{1}), (0,1,1)\}$ (canonicalized so the first non-zero entry is $+1$). Conservative glide holds iff exact integer dot product $\mathbf{b} \cdot \mathbf{n} == 0$.
+2. **Directed topological graph (`DislocationNet`)**:
+   - `nodes: Vec<Option<Node>>` indexed by `NodeId(u32)` with a free-list for $O(1)$ insertion/deletion.
+   - Each `Node` stores:
+     - `pos: [f64; 3]` (units of $b$),
+     - `vel: [f64; 3]` (units of $b / t_0$, where $t_0 = B_0 / \mu$),
+     - `force: [f64; 3]` (units of $\mu b^2$),
+     - `arms: SmallVec<[Arm; 4]>` where `Arm { to: NodeId, b: [i32; 3], plane: [i32; 3] }`.
+   - **No artificial `fixed: bool` field exists on `Node`.** Every node obeys identical translationally invariant equations of motion; immobility arises solely from crystallographic constraints (intersection of $\ge 3$ independent glide planes, or Peierls threshold on sessile $\langle 100 \rangle$ junctions / $\{110\}$ segments).
+3. **Structural invariants verified after every topological step ($O(N_{\text{node}})$)**:
+   - **Degree bound**: $\deg(i) \ge 2$ for every active node (no open dislocation endpoints inside the crystal).
+   - **Antisymmetry**: $(i \to j, \mathbf{b}, \mathbf{n}) \in \text{arms}[i] \iff (j \to i, -\mathbf{b}, \mathbf{n}) \in \text{arms}[j]$.
+   - **Simplicity**: no self-loops ($i \to i$) and at most one segment between any pair $\{i, j\}$ (double edges collapse immediately by summing `b`, deleting the edge if $\mathbf{b}_1 + \mathbf{b}_2 = \mathbf{0}$).
+   - **Kirchhoff–Burgers conservation**: $\sum_{a \in \text{arms}[i]} a.\text{b} = [0, 0, 0]$ in exact integer arithmetic at every node $i$.
+   - **Conservative-glide orthogonality**: for every glissile $\frac{1}{2}\langle 111 \rangle$ arm, $a.\text{b} \cdot a.\text{plane} == 0$.
+
+### 2.2 Physics operators and computational costs
+Let $N_s$ be the number of undirected segments and $N_n$ the number of active nodes ($N_n \le N_s \le \frac{3}{2}N_n$ typically):
+1. **Nodal forces ($O(N_s^2)$ direct for $N_s \le 600$; $O(N_s \log N_s)$ octree dipole-multipole above)**:
+   - Each segment $e = (\mathbf{x}_1 \to \mathbf{x}_2, \mathbf{b}')$ generates the exact Cai–Arsenlis–Weinberger–Bulatov (2006) non-singular stress tensor $\boldsymbol{\sigma}^{\text{ns}}_e(\mathbf{x}; a)$ in closed analytical form (Cai et al. 2006 Appendix B; Arsenlis et al. 2007 Eq. A.2).
+   - Self-force $\mathbf{f}^{\text{s}}_{ij}$ uses the exact analytical formula (Arsenlis et al. 2007 Appendix A.3) plus core line-tension force $\mathbf{f}^{\text{c}}_{ij} = \epsilon_c(\mathbf{b}_{ij}, \mathbf{t}_{ij})\mathbf{t}_{ij} + (\mathbf{I} - \mathbf{t}_{ij}\otimes\mathbf{t}_{ij})\cdot\partial_{\mathbf{t}}\epsilon_c$ (Eq. 7).
+   - Segment–segment Peach–Koehler nodal force $\mathbf{f}^{kl}_{ij} = \| \mathbf{l}_{ij} \| \int_{-1/2}^{1/2} (\tfrac{1}{2}-s)[(\boldsymbol{\sigma}^{\text{ns}}_{kl}(\mathbf{x}_{ij}(s)) \cdot \mathbf{b}_{ij}) \times \mathbf{t}_{ij}]\,ds$ uses adaptive Gauss–Legendre quadrature (4-point for $d/L < 2$, 2-point for $2 \le d/L < 6$, 1-point midpoint above, refined against the exact analytical Appendix A.1/A.2 integral in unit tests to $< 10^{-5}$ relative error).
+   - **Cost**: At $N_s = 300$, $\frac{1}{2}N_s^2 = 4.5 \times 10^4$ pairs $\approx 2.5\text{ ms/step}$ on one x86_64 core; 24 independent search trajectories run embarrassingly in parallel across 24 cores.
+2. **Crystallographic subspace projection & Peierls mobility ($O(N_n)$)**:
+   - Each glissile segment has Peierls threshold $\tau_P^{\langle 111 \rangle}$ (and sessile $\langle 100 \rangle$ segments have high threshold $\tau_P^{\langle 100 \rangle} \gg \tau_{\text{drive}}$ or high drag $B_{\langle 100 \rangle} \gg B_0$).
+   - At zero climb ($B_{\text{climb}} \to \infty$), node $i$'s velocity $\mathbf{V}_i$ must satisfy $\mathbf{V}_i \cdot \hat{\mathbf{n}}_a = 0$ for every incident segment whose glide plane $\hat{\mathbf{n}}_a$ is locked (plus $\mathbf{V}_i = \mathbf{0}$ if an incident $\langle 100 \rangle$ junction segment is below its unzipping/Peierls threshold). SVD/QR orthogonal projection of the unconstrained mobility response onto $\bigcap_{a \in \text{arms}[i]} \ker(\hat{\mathbf{n}}_a^\top)$ yields:
+     - 1 plane $\implies$ 2D planar glide;
+     - 2 distinct planes $\mathbf{n}_1, \mathbf{n}_2 \implies$ **1D collinear glide along $\mathbf{n}_1 \times \mathbf{n}_2$**;
+     - $\ge 3$ independent planes $\implies$ **0D physical pinning ($\mathbf{V}_i = \mathbf{0}$)** with zero artificial constraints.
+3. **Discrete stress-driven screw cross-slip ($O(N_s)$)**:
+   - A glissile $\frac{1}{2}\langle 111 \rangle$ segment $e$ that is near-screw ($|\mathbf{t}_e \times \hat{\mathbf{b}}_e| \le \sin\theta_{\text{cs}}$) and of length $\| \mathbf{l}_e \| \ge L_{\text{cs}}$ evaluates the resolved Peach–Koehler glide force $f_{\perp}(\mathbf{n}') = [(\boldsymbol{\sigma}_{\text{mid}} \cdot \mathbf{b}_e) \times \mathbf{t}_e] \cdot (\hat{\mathbf{n}}' \times \mathbf{t}_e)$ on the other two $\{110\}$ planes $\mathbf{n}' \perp \mathbf{b}_e$. If $f_{\perp}(\mathbf{n}') > \max(\tau_{\text{cs}} b,\; (1 + \delta_{\text{cs}})|f_{\perp}(\mathbf{n}_e)|)$, its glide plane switches $\mathbf{n}_e \leftarrow \mathbf{n}'$.
+4. **Adaptive remeshing, collision, annihilation, and junction zipping/unzipping ($O(N_s)$ with spatial hash grid)**:
+   - Remeshing bisects segments with $\|\mathbf{l}\| > L_{\max}$ (via `Splitnode`) and merges degree-2 nodes with $\|\mathbf{l}\| < L_{\min}$ on a common plane when coarsening chord error $< r_{\text{tol}}$ (via `Mergenode`).
+   - Spatial hash grid of cell width $2 r_{\text{ann}}$ finds non-incident segment pairs with $d_{\min} \le r_{\text{ann}}$ (plus sub-stepped displacement cap $\max_i \|\mathbf{V}_i\|\Delta t \le 0.25\,r_{\text{ann}}$ to prevent core tunneling), executing `Splitnode` + `Mergenode` onto the glide-plane intersection locus (Arsenlis et al. 2007 §5.1) and 4-node power-dissipation dissociation (§5.2).
+
+### 2.3 Key physical and numerical failure modes
+1. **Superjog inward-glide collapse (discovered analytically from Peach–Koehler kinematics)**:
+   When a $\frac{1}{2}[111]$ screw segment on $\mathbf{n}_1 = (1\bar{1}0)$ cross-slips onto $\mathbf{n}_2 = (01\bar{1})$ by height $h$ and returns to a parallel $(1\bar{1}0)$ plane, the two connecting superjogs of length $h$ are pure-edge segments whose glide plane is $\mathbf{n}_2$ and whose **glide direction is $\pm\hat{\mathbf{b}} = \pm\frac{1}{\sqrt{3}}[111]$**. Although the superjogs cannot move perpendicular to $\mathbf{n}_2$ without climb, bowing of the segment of span $L$ on $\mathbf{n}_1$ pulls its two corner nodes **inward along $\mp\hat{\mathbf{b}}$** — which *is* a conservative glide motion of the superjogs! Without either (i) Peierls friction $\tau_{P,\text{edge}}$ on $\mathbf{n}_2$, (ii) simultaneous resolved shear $\tau_{\mathbf{n}_2,\mathbf{b}}$ holding the superjog dipole apart, or (iii) conversion of the corners into sessile $\langle 100 \rangle$ junctions, a double-cross-slipped Frank–Read source spontaneously collapses its own span $L \to 0$ instead of emitting loops.
+2. **Core-regularization pass-through**: If $\tau_{\text{ext}}$ exceeds the maximum regularized dipole attraction $\sim \frac{\mu b}{4\pi(1-\nu)a}$ and $\Delta t$ is too large, opposite-sign segments can cross without triggering annihilation. Prevented by bounding $\tau_{\text{ext}} \ll \frac{\mu b}{4\pi a}$ and enforcing $\max_i \|\mathbf{V}_i\|\Delta t \le \frac{1}{4}r_{\text{ann}}$.
+3. **Chord-coarsening plane violation**: Merging two segments with different `glide_plane` values would create a segment violating $\mathbf{l}_{ij} \cdot \mathbf{n} = 0$. Prevented by prohibiting coarsening across plane-change corners unless one segment shrinks below $r_{\text{ann}}$ (annihilating the jog).
+4. **Runaway line-length explosion (strain hardening)**: Unbounded driving above $\tau_{\text{FR}}$ causes exponential segment multiplication ($N_s \to 10^5$), blowing up simulation cost without producing cleanly separated daughters. Bounded stress pulses (duty-cycled $\boldsymbol{\sigma}^{\text{ext}}(t)$ followed by zero-stress relaxation) both reflect episodic astrophysical stress storms and enforce clean topological arrest between generations.
+
+---
+
+## 3. Concrete Definition of Copying for Dislocation Patterns
+
+### 3.1 Isolating individuals: the binding graph $\mathcal{B}_{r_{\text{bind}}}(G)$
+At the end of a relaxation phase ($\boldsymbol{\sigma}^{\text{ext}} = \mathbf{0}$, network relaxed to quasi-static mechanical equilibrium), let $\{C_1, \dots, C_m\}$ be the connected components of the dislocation graph $G$. Because two Hopf-linked loops or a tightly bound dipole have no shared vertices yet form a single mechanical unit, define the **binding graph** $\mathcal{B}_{r_{\text{bind}}}(G)$ on $\{C_1, \dots, C_m\}$ with an edge $(C_a, C_b)$ iff:
+1. **Topological linking**: $|\operatorname{Lk}(\gamma_a, \gamma_b)| \ge 1$ for some fundamental cycles $\gamma_a \subset C_a$, $\gamma_b \subset C_b$, where the Gauss linking number is computed exactly on piecewise-linear cycles, **or**
+2. **Elastic binding**: $\min_{\mathbf{x} \in C_a, \mathbf{y} \in C_b} \|\mathbf{x} - \mathbf{y}\| \le r_{\text{bind}}$, where $r_{\text{bind}} = \frac{\mu b}{2\pi \tau_{\text{ref}}}$ is the distance at which monopole-cancelled loop stress ($\sim \frac{\mu b R_{\text{loop}}^2}{R^3}$) or dipole stress ($\sim \frac{\mu b h}{2\pi R^2}$) falls well below activation thresholds (concretely $r_{\text{bind}} = 2 L_0$, twice the reference source span).
+
+Each connected component $\mathcal{P}$ of $\mathcal{B}_{r_{\text{bind}}}(G)$ is a **candidate localized pattern**. A component consisting of a single planar unpinned loop (zero nodes of degree $\ge 3$ and zero plane-change corners) is classified as **passive loop radiation**; all components with $\ge 1$ physical junction node ($\deg \ge 3$), $\ge 2$ distinct glide planes (jogged/cross-slipped topology), or non-zero internal linking $\operatorname{Lk} \ne 0$ are **active complexes**.
+
+### 3.2 Pattern equivalence $\mathcal{P}_1 \cong_\varepsilon \mathcal{P}_2$
+Contract every interior degree-2 discretization node $v$ whose two incident arms share the same `(b, plane)` to obtain the **topological skeleton** $\operatorname{Skel}(\mathcal{P}) = (V^*, E^*, \mathbf{L})$:
+- $V^*$ contains only physical junction nodes ($\deg \ge 3$) and plane-change corner nodes ($\deg = 2, \mathbf{n}_1 \ne \mathbf{n}_2$).
+- Each skeleton branch $e = (u \to w) \in E^*$ carries exact labels $(\mathbf{b}_e \in \mathbb{Z}^3, \mathbf{n}_e \in \mathbb{Z}^3)$ and geometric span $\Delta\mathbf{x}_e = \mathbf{x}_w - \mathbf{x}_u$ (or loop diameter vector for vertex-free cycles).
+- $\mathbf{L}$ is the matrix of integer Gauss linking numbers between fundamental cycles of $\operatorname{Skel}(\mathcal{P})$.
+
+Two active complexes satisfy **strict translational equivalence** $\mathcal{P}_1 \cong_\varepsilon \mathcal{P}_2$ (respectively **crystallographic equivalence** $\mathcal{P}_1 \cong_{\varepsilon, O_h} \mathcal{P}_2$) iff there exists a skeleton graph isomorphism $\phi: \operatorname{Skel}(\mathcal{P}_1) \to \operatorname{Skel}(\mathcal{P}_2)$ (and $g = I$, respectively $g \in O_h$) preserving all $(\mathbf{b}_e, \mathbf{n}_e)$, all cycle linking numbers $\mathbf{L}$, and branch spans within relative tolerance $\varepsilon$:
+$$d_{\text{span}}(\mathcal{P}_1, \mathcal{P}_2) = \max_{e \in E^*_1} \frac{\|\Delta\mathbf{x}_{\phi(e)} - g(\Delta\mathbf{x}_e)\|}{\max(\|\Delta\mathbf{x}_e\|, b)} \le \varepsilon.$$
+
+### 3.3 The four-rung hierarchy (separating multiplication, autocatalysis, and heredity)
+Under a fixed, spatially uniform periodic stress protocol $\boldsymbol{\sigma}^{\text{ext}}(t + T) = \boldsymbol{\sigma}^{\text{ext}}(t)$ in an otherwise defect-free crystal ($\emptyset \xrightarrow{T} \emptyset$):
+
+| Rung | Name | Operational Criterion after Period $T$ | Heritable Information |
+| :--- | :--- | :--- | :--- |
+| **0** | **Loop multiplication** | $\mathcal{P}(0) \to \mathcal{P}_1 \sqcup R_1 \sqcup \dots \sqcup R_m$ with $\mathcal{P}_1 \cong_\varepsilon \mathcal{P}(0)$ and all $R_k$ passive unpinned loops. Active source count: $1 \to 1$. | $0$ bits (not self-reproduction) |
+| **1** | **Source self-reproduction** | $\mathcal{P}(0) \to \mathcal{P}_1 \sqcup \mathcal{P}_2 \sqcup \mathcal{R}$ with $\mathcal{P}_1 \cong_\varepsilon \mathcal{P}(0)$, $\mathcal{P}_2 \cong_\varepsilon \mathcal{P}(0)$, $\operatorname{dist}(\mathcal{P}_1, \mathcal{P}_2) > r_{\text{bind}}$, and isolated $\mathcal{P}_2$ itself duplicates in period $2T$ ($1 \to 2 \to 4$). | $0$ bits (solves Schneider 1977 §5 network replication) |
+| **2a** | **Species-heritable copying** | A single blind protocol $\boldsymbol{\sigma}^{\text{ext}}(t)$ (e.g., $O_h$-symmetric multiaxial cycle) duplicates each of $M \ge 2$ distinct states $\{\mathcal{P}^{(s)}\}_{s=1}^M$ faithfully: $\mathcal{P}^{(s)} \to \mathcal{P}_1^{(s)} \sqcup \mathcal{P}_2^{(s)} \sqcup \mathcal{R}$ with $\mathcal{P}_a^{(s)} \cong_\varepsilon \mathcal{P}^{(s)}$ and $\mathcal{P}^{(s)} \not\cong_{2\varepsilon} \mathcal{P}^{(s')}$, where $s$ is bounded by crystallographic species/chirality. | $\log_2 M > 0$ bits (bounded by crystal symmetry) |
+| **2b** | **Combinatorial / polymeric copying** | As in 2a, but $s = (s_1, \dots, s_k) \in \Sigma^k$ indexes a *single bound complex* ($\mathcal{B}_{r_{\text{bind}}}$-connected!) of arbitrary length $k$ whose sequence $(s_1, \dots, s_k)$ is copied into a spatially separated bound daughter complex. | $k \log_2 |\Sigma|$ bits (unbounded in principle; subject to $1/r$ crosstalk bound $k_{\max}$) |
+
+---
+
+## 4. Concrete Search Space and Experimental Plan
+
+Rather than blindly mutating random 3D tangles (almost all of which either shrink to zero under line tension or explode into unstructured forest hardening), we structure the search constructively up the rungs:
+
+1. **Verification of physical primitives**:
+   - Verify $\nabla \cdot \boldsymbol{\sigma}^{\text{ns}} = \mathbf{0}$ and nodal virtual-work consistency $\mathbf{F}_i^{\text{PK}} = -\partial E^{\text{ns}} / \partial \mathbf{x}_i$.
+   - Reproduce Rung 0 Frank–Read loop pinch-off from a physically pinned segment (both $3$-plane corner pinning and sessile $[100]$ junction pinning) and verify the analytical superjog inward-glide collapse prediction when $\tau_{P,\text{edge}} = 0$.
+2. **Search for Rung 1 (0-bit self-reproducing source in pure crystal)**:
+   - Parameterize multi-stage periodic stress protocols $\boldsymbol{\sigma}^{\text{ext}}(t)$:
+     - **Stage 1 (Primary bowing)**: shear $\tau_1$ resolved on primary plane $\mathbf{n}_1$ bows a source of span $L_0$ out to radius $\sim L_0$.
+     - **Stage 2 (Cross-slip kick)**: pulse $\tau_2$ resolved on cross-slip plane $\mathbf{n}_2 \perp \mathbf{b}$ drives the leading screw front onto $\mathbf{n}_2$ by height $h > h_{\text{pass}}$, creating two edge superjogs of height $h$.
+     - **Stage 3 (Return & pinch-off / stabilization)**: return screw front to parallel plane $\mathbf{n}_1$ at offset $h$, emit/separate the parent and daughter complexes by $D_{\text{sep}} > r_{\text{bind}}$, and relax ($\boldsymbol{\sigma}^{\text{ext}} = \mathbf{0}$).
+   - Search over $(\tau_1, t_1, \tau_2, t_2, \tau_3, t_3, \tau_{P,\text{edge}}, \tau_{\text{cs}}, L_0)$ and junction-assisted topologies to test whether $\mathcal{P}_2$ stabilizes with span $L_{\text{daughter}} \in [(1-\varepsilon)L_0, (1+\varepsilon)L_0]$ and duplicates again in generation 2 ($1 \to 2 \to 4$).
+3. **Search for Rung 2a (multi-species heritable replicators under a single blind multiaxial drive) and Rung 2b (bound multi-slot complexes & $1/r$ crosstalk bound)**:
+   - Test an $O_h$-symmetrized 4-subcycle multiaxial protocol driving all four $\frac{1}{2}\langle 111 \rangle$ Burgers species: verify whether each distinct Burgers/chirality state $\mathcal{P}^{(s)}$ ($s \in \{1,\dots,M\}$) selectively duplicates into $\mathcal{P}_1^{(s)} \sqcup \mathcal{P}_2^{(s)}$ without cross-contaminating other states.
+   - Bind $k \ge 2$ source slots at spacing $D_{\text{slot}} \le r_{\text{bind}}$ (and via sessile $[100]$ junctions $\frac{1}{2}[111] + \frac{1}{2}[1\bar{1}\bar{1}] = [100]$) encoding $s \in \{0,1\}^k$, measure the Peach–Koehler crosstalk perturbation $\Delta \tau_{\text{slot}}(D_{\text{slot}}, k)$ across slots, and determine either a working bound $k$-bit copier or the quantitative upper bound $I_{\max}$ imposed by $1/r$ elastic interference vs. binding distance.
