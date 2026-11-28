@@ -132,8 +132,9 @@ fn reflect_point(v: Vec3, z: f64) -> Vec3 {
 
 #[derive(Debug, Default, Clone)]
 pub struct FrontEvents {
-    pub piercings: usize, // individual new terminations
-    pub closures: usize,  // opposite-sign surface pairs
+    pub piercings: usize,      // individual new terminations
+    pub dissolved_tips: usize, // pre-existing outcrops lost with a melting crest
+    pub closures: usize,       // opposite-sign surface pairs
     pub reconnections: usize,
     pub junctions: usize,
 }
@@ -217,6 +218,9 @@ impl Front {
             * self.params.archive_depth
     }
     pub fn check_front_invariants(&self) -> Result<(), String> {
+        if !self.z.is_finite() {
+            return Err("nonfinite front height".into());
+        }
         let mut flux = Burgers::ZERO;
         for &id in self.tips.keys() {
             if self.net.nodes.get(id).and_then(Option::as_ref).is_none() {
@@ -320,6 +324,7 @@ impl Front {
             .copied()
             .filter(|i| self.net.node(*i).arms.is_empty())
             .collect();
+        self.events.dissolved_tips += isolated.len();
         for id in isolated {
             self.delete_isolated(id);
         }
@@ -505,6 +510,9 @@ impl Front {
                     };
                     let pa = line_hit(0, a);
                     let pb = line_hit(2, b);
+                    if self.z - pa.z().min(pb.z()) >= self.params.archive_depth {
+                        continue;
+                    }
                     // A short mesh edge or an existing junction can place
                     // neighbors inside one core. Exclude only local contacts.
                     let near = |id: usize, hit: Vec3| {
@@ -554,7 +562,10 @@ impl Front {
     fn contact_node(&mut self, s: SegmentRecord, f: f64) -> usize {
         let l = (self.net.node(s.v).pos - self.net.node(s.u).pos).norm();
         for (id, dist) in [(s.u, l * f), (s.v, l * (1. - f))] {
-            if dist <= self.params.capture && !self.tips.contains_key(&id) {
+            if dist <= self.params.capture
+                && !self.tips.contains_key(&id)
+                && self.z - self.net.node(id).pos.z() < self.params.archive_depth
+            {
                 return id;
             }
         }
@@ -626,7 +637,8 @@ impl Front {
     }
 
     /// Grow and relax over at most dt. Land on the first swept capture,
-    /// including contacts between two clear endpoint configurations.
+    /// including contacts between two clear endpoint configurations. An existing
+    /// core overlap is resolved at zero elapsed time before the next advance.
     pub fn step(&mut self, dt: f64) -> f64 {
         assert!(dt > 0. && dt.is_finite());
         let p = self.params;
@@ -888,6 +900,60 @@ mod tests {
         let img = segment_stress_nonsingular(mirror(a), mirror(d), -mirror(b), x, &el);
         assert!(real.0[0][2].abs() > 1e-5);
         assert!((real + img).0[0][2].abs().max((real + img).0[1][2].abs()) < 1e-14);
+    }
+    #[test]
+    fn mirrored_parallel_screw_pulls_toward_liquid() {
+        let (a, b) = (Vec3::new(-80., 0., -4.), Vec3::new(80., 0., -4.));
+        let image = segment_stress_nonsingular(
+            mirror(a),
+            mirror(b),
+            -Vec3::X,
+            (a + b) * 0.5,
+            &ElasticParams::default(),
+        );
+        assert!(image.mul_vec(Vec3::X).cross(Vec3::X).z() > 0.);
+    }
+    #[test]
+    fn cubic_patch_work_is_conjugate_to_swept_slip() {
+        let mut f = Front::new(FrontParams {
+            axis: GrowthAxis::Z110,
+            ..FrontParams::default()
+        });
+        let e0 = f.stored_energy();
+        let b = f.params.axis.lab(Burgers::B111_PPP.to_cartesian());
+        let area = Vec3::new(-0.4, 0.2, 0.8);
+        let volume = f.params.patch_area * f.params.archive_depth;
+        let de = Mat3::sym_outer(b, area) * (0.5 / volume);
+        let s0 = f.stress();
+        f.plastic += de;
+        let s1 = f.stress();
+        let work = ((s0 + s1) * 0.5).mul_vec(b).dot(area);
+        assert!((e0 - f.stored_energy() - work).abs() < 1e-10);
+        assert!(work > 0.);
+    }
+    #[test]
+    fn zero_climb_blocks_osmotic_expansion() {
+        let mut f = Front::new(FrontParams {
+            climb: 0.,
+            ..FrontParams::default()
+        });
+        let b = Burgers::B111_PPP;
+        let h = Vec3::Z.cross(b.to_cartesian()).normalized().unwrap();
+        let up = b.to_cartesian().cross(h);
+        let ring = [(-1., 1.), (1., 1.), (1., -1.), (-1., -1.)]
+            .map(|(x, y)| h * x * 3. + up * y * 3. - Vec3::Z * 4.);
+        f.net.add_closed_loop(&ring, b, None);
+        f.finish_seed().unwrap();
+        let segs = f.net.segments();
+        let no_osm = f.velocities(&segs);
+        f.params.osmotic = 0.1;
+        let no_climb = f.velocities(&segs);
+        assert!((no_osm[0] - no_climb[0]).norm() < 1e-12);
+        f.params.climb = 2.;
+        let on = f.velocities(&segs);
+        f.params.osmotic = 0.;
+        let mechanical = f.velocities(&segs);
+        assert!((on[0] - mechanical[0]).norm() > 0.01);
     }
     #[test]
     fn detects_crossing_between_clear_endpoints() {

@@ -136,6 +136,62 @@ fn fidelity(base: FrontParams) {
     }
 }
 
+// Resolve the transition suggested by the coarse dipole series to one b.
+fn dipole_survives(p: FrontParams, d: u32) -> bool {
+    let mut f = Front::new(p);
+    dipole(&mut f, f64::from(d));
+    f.finish_seed().unwrap();
+    let seed = f.outcrops();
+    for z in [100., 200., 300., 400.] {
+        advance(&mut f, z, |_| {});
+        let now = f.outcrops();
+        if seed.keys().any(|k| !now.contains_key(k)) {
+            return false;
+        }
+    }
+    true
+}
+fn survival_spacing(base: FrontParams) {
+    println!("eta,speed,climb,largest_tested_loss_b,smallest_tested_survivor_b");
+    for eta in [0.005, 0.035] {
+        for speed in [0.12, 0.6] {
+            for climb in [0., 2.] {
+                let p = FrontParams {
+                    eta,
+                    speed,
+                    climb,
+                    ..base
+                };
+                // Begin inside the capture core and walk the sampled spacings before
+                // bisecting. The result brackets the first sampled loss/survival change.
+                let mut lost = 1;
+                assert!(!dipole_survives(p, lost));
+                let mut survived = None;
+                for trial in [2, 3, 15, 30, 60, 120] {
+                    if dipole_survives(p, trial) {
+                        survived = Some(trial);
+                        break;
+                    }
+                    lost = trial;
+                }
+                if let Some(mut hi) = survived {
+                    while hi - lost > 1 {
+                        let m = (lost + hi) / 2;
+                        if dipole_survives(p, m) {
+                            hi = m;
+                        } else {
+                            lost = m;
+                        }
+                    }
+                    println!("{eta},{speed},{climb},{lost},{hi}");
+                } else {
+                    println!("{eta},{speed},{climb},{lost},NaN");
+                }
+            }
+        }
+    }
+}
+
 // A prismatic loop with straight upper edge parallel to the front. Positive
 // osmotic force expands this winding when b is normal to its plane.
 fn prism(f: &mut Front, center: Vec3, b: Burgers, r: f64, top_depth: f64) {
@@ -196,7 +252,9 @@ fn hairpin(f: &mut Front) {
 }
 
 // Number of independent connected pieces with at least one active outcrop.
-fn components(f: &Front) -> (usize, usize) {
+fn components(f: &Front) -> (usize, usize, f64) {
+    let mut previous_tips: Vec<Vec3> = Vec::new();
+    let mut gap = f64::INFINITY;
     let mut seen = BTreeSet::new();
     let mut active = 0;
     let mut total = 0;
@@ -206,21 +264,29 @@ fn components(f: &Front) -> (usize, usize) {
         }
         total += 1;
         let mut stack = vec![i];
-        let mut hit = false;
+        let mut tips = Vec::new();
         while let Some(j) = stack.pop() {
             let n = f.net.node(j);
-            hit |= n.arms.len() == 1;
+            if n.arms.len() == 1 {
+                tips.push(n.pos);
+            }
             for a in &n.arms {
                 if seen.insert(a.to) {
                     stack.push(a.to);
                 }
             }
         }
-        if hit {
+        for &p in &tips {
+            for &q in &previous_tips {
+                gap = gap.min((p - q).norm());
+            }
+        }
+        if !tips.is_empty() {
+            previous_tips.extend(tips);
             active += 1;
         }
     }
-    (active, total)
+    (active, total, gap)
 }
 fn crest_depth(f: &Front) -> f64 {
     f.net
@@ -266,15 +332,19 @@ fn climb_runs(base: FrontParams) {
                         first = s.z;
                     }
                 });
-                let (active, total) = components(&f);
-                println!("{name},{osmotic},{climb},{z},{},{active},{total},{:.5},{:.5},{},{},{},{},{first:.6}",f.outcrops().len(),crest_depth(&f),f.net.total_line_length(),f.events.reconnections,f.events.piercings,f.events.closures,f.events.junctions);
+                let (active, total, _) = components(&f);
+                println!(
+                    "{name},{osmotic},{climb},{z},{},{active},{total},{:.5},{:.5},{},{},{},{},{first:.6}",
+                    f.outcrops().len(), crest_depth(&f), f.net.total_line_length(),
+                    f.events.reconnections, f.events.piercings, f.events.closures, f.events.junctions
+                );
             }
         }
     }
 }
 
 fn budding(base: FrontParams) {
-    println!("axis,load,variant,osmotic,z,A_tips,B_tips,active_components,total_components,peak_active,peak_tips,piercings,closures,reconnections,junctions,energy_ratio,work_A,work_B,first_piercing_z");
+    println!("axis,load,variant,osmotic,z,A_tips,B_tips,active_components,total_components,peak_active,peak_tips,piercings,closures,reconnections,junctions,energy_ratio,work_A,work_B,first_piercing_z,dissolved_tips,growth_with_two_active,last_two_active_z,max_min_gap");
     let b2 = Burgers::B111_MPP;
     for axis in [GrowthAxis::Z001, GrowthAxis::Z110] {
         for (case, osmotic, area) in [
@@ -305,19 +375,35 @@ fn budding(base: FrontParams) {
                 let e0 = f.stored_energy();
                 let mut peak = 0;
                 let mut peak_tips = 0;
+                let mut growth_two = 0.;
+                let mut previous_z = f.z;
+                let mut previous_two = false;
+                let mut last_two = f64::NAN;
+                let mut max_gap = 0.0_f64;
                 let mut first = f64::NAN;
                 for z in [2., 8., 30., 100.] {
                     advance(&mut f, z, |s| {
                         let count = s.outcrops().len();
+                        if previous_two {
+                            growth_two += s.z - previous_z;
+                            last_two = s.z;
+                        }
+                        previous_z = s.z;
+                        previous_two = false;
                         if count > 0 {
-                            peak = peak.max(components(s).0);
+                            let (active, _, gap) = components(s);
+                            previous_two = active >= 2;
+                            if previous_two {
+                                max_gap = max_gap.max(gap);
+                            }
+                            peak = peak.max(active);
                             peak_tips = peak_tips.max(count);
                         }
                         if first.is_nan() && s.events.piercings > 0 {
                             first = s.z;
                         }
                     });
-                    let (active, total) = components(&f);
+                    let (active, total, _) = components(&f);
                     let tips = f.outcrops();
                     let count = |b| {
                         tips.values()
@@ -325,7 +411,13 @@ fn budding(base: FrontParams) {
                             .count()
                     };
                     let work = |b: Burgers| f.work.get(&b.min(b.neg())).copied().unwrap_or(0.);
-                    println!("{axis:?},{case},{variant},{osmotic},{z},{},{},{active},{total},{peak},{peak_tips},{},{},{},{},{:.8},{:.6},{:.6},{first:.6}",count(B),count(b2),f.events.piercings,f.events.closures,f.events.reconnections,f.events.junctions,f.stored_energy()/e0,work(B),work(b2));
+                    println!(
+                        "{axis:?},{case},{variant},{osmotic},{z},{},{},{active},{total},{peak},{peak_tips},\
+                         {},{},{},{},{:.8},{:.6},{:.6},{first:.6},{},{growth_two:.5},{last_two:.5},{max_gap:.5}",
+                        count(B), count(b2), f.events.piercings, f.events.closures,
+                        f.events.reconnections, f.events.junctions, f.stored_energy()/e0,
+                        work(B), work(b2), f.events.dissolved_tips
+                    );
                 }
             }
         }
@@ -351,10 +443,13 @@ fn main() {
     }
     match mode.as_str() {
         "fidelity" => fidelity(p),
+        "spacing" => survival_spacing(p),
         "climb" => climb_runs(p),
         "budding" => budding(p),
         _ => {
-            eprintln!("usage: front fidelity|climb|budding [--dt T] [--mesh L] [--max-motion D]");
+            eprintln!(
+                "usage: front fidelity|spacing|climb|budding [--dt T] [--mesh L] [--max-motion D]"
+            );
             std::process::exit(2);
         }
     }
