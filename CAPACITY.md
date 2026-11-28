@@ -69,7 +69,7 @@ The nine-branch alphabet has at most **24.9251 bits in a fixed frame** and **19.
 
 ## Zero-drive protocol
 
-A realization starts with mean physical branch arc length of 30, 60 or 120 in units of the primitive Burgers magnitude. A smooth loop's entire circumference is one branch. The imposed stress is zero. The glissile screw and edge thresholds both equal the stated diagonal threshold. The axial threshold controls the repository's local Peach–Koehler unlocking law. Core forces, nonlocal elastic forces, three-dimensional glide projection, adaptive stepping, remeshing, cross-slip, collisions and four-node dissociation all run through the normal network integrator. The core width is $2b$, capture radius $3b$, and mesh coarsening and bisection lengths $12b$ and $36b$. The unlocked axial drag is 50 times the nominal glide drag. The zero-friction setting sets both Peierls families to zero and retains the default cross-slip barrier of $0.004\mu$ and minimum coherent screw length of $55b$. The network has free boundaries and no manually fixed vertices. A cube of side $E_{\max}b$ suffices for every reported witness within that budget. The width of each connected component is bounded by its total length, and linked components overlap in projection on each coordinate axis. A smaller specified region requires a separate fit test.
+A realization starts with mean physical branch arc length of 30, 60 or 120 in units of the primitive Burgers magnitude. A smooth loop's entire circumference is one branch. The imposed stress is zero. The glissile screw and edge thresholds both equal the stated diagonal threshold. The axial threshold controls the repository's local Peach–Koehler unlocking law. Core forces, nonlocal elastic forces, three-dimensional glide projection, adaptive stepping, remeshing, cross-slip, collisions and four-node dissociation all run through the normal network integrator. The core width is $2b$, capture radius $3b$, and mesh coarsening and bisection lengths $12b$ and $36b$. The unlocked axial drag is 50 times the nominal glide drag. The zero-friction setting sets both Peierls families to zero and retains the default cross-slip barrier of $0.004\mu$ and minimum coherent screw length of $55b$. The calculation uses infinite-medium elasticity and no manually fixed vertices. A cube of side $E_{\max}b$ suffices for every reported witness within that budget. The width of each connected component is bounded by its total length, and linked components overlap in projection on each coordinate axis. A smaller specified region requires a separate fit test.
 
 The survey covers all three-branch-or-smaller classes. It also includes both parallel four-arm junction classes, the complete four-vertex graph, two assignments on the doubled four-cycle, a triangular prism, prismatic quadrilaterals, and a linked pair of prismatic squares. A second non-flat K4 placement favors rank-three slip-plane intersections. The explicit embedding search and the integer existence construction serve different purposes. The former supplies coordinates, mesh separation and a scale at which forces can be evaluated.
 
@@ -125,6 +125,21 @@ The six traceless paths use the symmetric off-diagonals $xy,yz,zx$ and the diago
 
 At scale 30, tensor norm 0.035 and hold time 300, five arrested source realizations in the shell with at most four physical vertices gave 60 signed pulses. **53 returned to the same graph and seven quenches remained unresolved** after 12,000 steps. The six unresolved rhombus cases were both signs on $xy$, $zx$ and $yy-zz$. The remaining unresolved case was positive $yy-zz$ on K4. The two axial prismatic polygons and the diagonal triangle returned on all 12 paths.
 
+At scale 120, tensor norm 0.06 and duration 1,500, ten arrested inputs gave 120 signed pulses. Of these, 55 returned to the same fixed-frame state, 28 arrested in a different state and 37 quenches reached the 3,600-step cap. Each cell gives the negative-pulse destination first and the positive-pulse destination second. A dash marks an unresolved quench.
+
+| Source | $xy$ | $yz$ | $zx$ | $xx-yy$ | $yy-zz$ | $zz-xx$ |
+|---|---|---|---|---|---|---|
+| Axial glide loop | return / return | return / return | return / return | return / return | return / return | return / return |
+| Axial square | return / return | return / return | return / return | return / return | return / return | return / return |
+| Axial triangle | — / — | return / return | — / — | return / return | return / return | return / return |
+| Diagonal rhombus | — / — | — / — | — / — | — / — | — / — | — / — |
+| Diagonal triangle | — / — | — / — | — / — | — / — | — / — | — / — |
+| Two $x$ petals | empty / empty | return / return | empty / $x$ loop | unlinked $x,x$ / unlinked $x,x$ | return / return | unlinked $x,x$ / unlinked $x,x$ |
+| $x,y$ petals | $x$ loop / $x$ loop | unlinked $x,y$ / unlinked $x,y$ | $y$ loop / $y$ loop | unlinked $x,y$ / unlinked $x,y$ | unlinked $x,y$ / unlinked $x,y$ | unlinked $x,y$ / unlinked $x,y$ |
+| Three $x$ petals | — / return | return / return | return / — | return / return | return / return | return / return |
+| $x,x,y$ petals | — / — | two $x$ petals / two $x$ petals | return / return | $x$ loop / return | return / two $x$ petals | return / return |
+| $x,y,z$ petals | — / $x,z$ petals | $x,y$ petals / — | return / return | return / — | — / $x,y$ petals | $y$ loop / — |
+
 **Selective loss of a branch is a measured write operation.** At scale 120, tensor norm 0.075 and hold time 40,000, the two-petal junction with axial labels along $x$ and $y$ could quench to a single $x$ loop, a single $y$ loop, two unlinked loops, or the empty crystal. The $x$ and $y$ single-loop outputs are distinct fixed-frame symbols in the same cubic class. The two unlinked loops are a measured escape from the connected-or-linked alphabet. The table gives the complete signed graph for this junction and for the smooth axial $x$ loop under the same protocol. A dash denotes a quench that reached the step cap.
 
 | Stress path | Two-petal input, negative | Two-petal input, positive | Single $x$ loop, negative | Single $x$ loop, positive |
@@ -140,7 +155,7 @@ A second run from fresh network instances reproduced all 24 signed outcomes for 
 
 ## Reproducing the census and the dynamics
 
-Run the following commands from the project root on a build host. The reported long runs used the release profile with optimization level 2, eight codegen units and LTO disabled. The simulation uses four worker threads. The input to `embed` lists two zero-based endpoints followed by three signed integer Burgers components. The `seeds` table gives the graph class, fixed-frame orbit size, physical vertex count, branch count, number of rank-three junctions, link signature and signed prismatic volume at unit mean branch length.
+Run the following commands from the project root on a build host. With both binaries present, the original simulator is available as `cargo run --release --bin dislocation -- verify` and the new tool as `cargo run --release --bin capacity -- census`. Cargo requires an explicit binary for these commands. The reported long runs used the release profile with optimization level 2, eight codegen units and LTO disabled. The simulation uses four worker threads. The input to `embed` lists two zero-based endpoints followed by three signed integer Burgers components. The `seeds` table gives the graph class, fixed-frame orbit size, physical vertex count, branch count, number of rank-three junctions, link signature and signed prismatic volume at unit mean branch length.
 
 ```sh
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8 CARGO_PROFILE_RELEASE_LTO=false
