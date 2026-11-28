@@ -911,13 +911,173 @@ impl DislocationNet {
         self.dissociate_4nodes(sigma_ext, params);
     }
 
+    /// Computes exact nodal `force` and constrained `vel` for a small subset `targets` of nodes in `O(|targets| * N_s)`.
+    fn compute_subset_forces_and_velocities(
+        &mut self,
+        targets: &[usize],
+        sigma_ext: Mat3,
+        params: &SimParams,
+    ) {
+        let segs = self.segments();
+        for &id in targets {
+            if self.nodes.get(id).and_then(|s| s.as_ref()).is_none() {
+                continue;
+            }
+            self.node_mut(id).force = Vec3::ZERO;
+            self.node_mut(id).vel = Vec3::ZERO;
+        }
+
+        for s in &segs {
+            let touch_u = targets.contains(&s.u);
+            let touch_v = targets.contains(&s.v);
+            if !touch_u && !touch_v {
+                continue;
+            }
+            let xu = self.node(s.u).pos;
+            let xv = self.node(s.v).pos;
+            let l_vec = xv - xu;
+            let b_cart = s.b.to_cartesian();
+
+            let f_ext = sigma_ext.mul_vec(b_cart).cross(l_vec) * 0.5;
+            let f_self_v = segment_elastic_self_force_node4(xu, xv, b_cart, &params.elastic);
+            let f_self_u = -f_self_v;
+            let cf = if s.b.is_junction_100() {
+                params.core_factor_100
+            } else {
+                1.0
+            };
+            let f_core_u = segment_core_force_node_i(xu, xv, b_cart, cf, &params.elastic);
+            let f_core_v = -f_core_u;
+
+            if touch_u {
+                self.node_mut(s.u).force += f_ext + f_self_u + f_core_u;
+            }
+            if touch_v {
+                self.node_mut(s.v).force += f_ext + f_self_v + f_core_v;
+            }
+
+            for sb in &segs {
+                if sb.u == s.u && sb.v == s.v {
+                    continue;
+                }
+                let xb1 = self.node(sb.u).pos;
+                let xb2 = self.node(sb.v).pos;
+                let bb = sb.b.to_cartesian();
+                let (fa1, fa2) = segment_pair_pk_forces(xu, xv, b_cart, xb1, xb2, bb, &params.elastic);
+                if touch_u {
+                    self.node_mut(s.u).force += fa1;
+                }
+                if touch_v {
+                    self.node_mut(s.v).force += fa2;
+                }
+            }
+        }
+
+        for &id in targets {
+            if self.nodes.get(id).and_then(|s| s.as_ref()).is_none() {
+                continue;
+            }
+            self.apply_node_mobility(id, sigma_ext, params);
+        }
+    }
+
+    fn apply_node_mobility(&mut self, id: usize, sigma_ext: Mat3, params: &SimParams) {
+        let pos_i = self.node(id).pos;
+        let raw_f = self.node(id).force;
+        let arms = self.node(id).arms.clone();
+
+        let mut normals: Vec<Vec3> = Vec::with_capacity(arms.len() + 2);
+        let mut drag_trans = 0.0f64;
+        let mut drag_tang = 0.0f64;
+        let mut f_thresh = 0.0f64;
+        let mut avg_t = Vec3::ZERO;
+
+        for arm in &arms {
+            let pos_j = self.node(arm.to).pos;
+            let seg = pos_j - pos_i;
+            let len = seg.norm().max(1e-6);
+            let t = seg / len;
+            let b_cart = arm.b.to_cartesian();
+            let b_mag = b_cart.norm();
+
+            if let Some(n) = arm.plane.unit_normal() {
+                normals.push(n);
+            }
+
+            if arm.b.is_junction_100() {
+                let mid = (pos_i + pos_j) * 0.5;
+                let sig_loc = sigma_ext + self.internal_stress_at(mid, &params.elastic);
+                let f_pk_per_len = sig_loc.mul_vec(b_cart).cross(t).norm();
+                if f_pk_per_len < params.peierls_junction_100 * b_mag {
+                    let ref_axis = if t.x().abs() < 0.8 { Vec3::X } else { Vec3::Y };
+                    if let Some(n1) = t.cross(ref_axis).normalized() {
+                        let n2 = t.cross(n1);
+                        normals.push(n1);
+                        normals.push(n2);
+                    }
+                    drag_trans += 0.5 * len * params.drag_glide;
+                    drag_tang += 0.5 * len * params.drag_glide;
+                    f_thresh += 0.5 * len * b_mag * params.peierls_edge;
+                } else {
+                    drag_trans += 0.5 * len * params.drag_junction_100;
+                    drag_tang += 0.5 * len * params.drag_glide;
+                    f_thresh += 0.5 * len * b_mag * params.peierls_junction_100;
+                }
+            } else {
+                let b_hat = b_cart / b_mag.max(1e-12);
+                let sin_char = t.cross(b_hat).norm().clamp(0.0, 1.0);
+                let cos_char = t.dot(b_hat).abs().clamp(0.0, 1.0);
+                let tau_p = params.peierls_screw * cos_char * cos_char
+                    + params.peierls_edge * sin_char * sin_char;
+                drag_trans += 0.5 * len * params.drag_glide;
+                drag_tang += 0.5 * len * params.drag_line;
+                f_thresh += 0.5 * len * b_mag * tau_p;
+            }
+        }
+
+        if arms.len() == 2 && arms[0].plane == arms[1].plane && arms[0].b.add(arms[1].b).is_zero()
+        {
+            let t0 = (self.node(arms[0].to).pos - pos_i)
+                .normalized()
+                .unwrap_or(Vec3::ZERO);
+            let t1 = (pos_i - self.node(arms[1].to).pos)
+                .normalized()
+                .unwrap_or(Vec3::ZERO);
+            avg_t = (t0 + t1).normalized().unwrap_or(Vec3::ZERO);
+        }
+
+        let (_rank, proj) = nullspace_projector(&normals);
+        let f_proj = proj.mul_vec(raw_f);
+
+        let f_tang_vec = avg_t * f_proj.dot(avg_t);
+        let f_glide_vec = f_proj - f_tang_vec;
+        let f_glide_mag = f_glide_vec.norm();
+
+        let v_tang = if drag_tang > 1e-15 && avg_t.norm_sq() > 0.5 {
+            proj.mul_vec(f_tang_vec / drag_tang)
+        } else {
+            Vec3::ZERO
+        };
+
+        let v_glide = if f_glide_mag > f_thresh && drag_trans > 1e-15 {
+            f_glide_vec * ((f_glide_mag - f_thresh) / (f_glide_mag * drag_trans))
+        } else {
+            Vec3::ZERO
+        };
+
+        self.node_mut(id).vel = v_glide + v_tang;
+    }
+
     fn dissociate_4nodes(&mut self, sigma_ext: Mat3, params: &SimParams) {
-        self.compute_forces_and_velocities(sigma_ext, params);
         let four_nodes: Vec<usize> = self
             .active_node_ids()
             .into_iter()
             .filter(|&id| self.node(id).arms.len() == 4)
             .collect();
+        if four_nodes.is_empty() {
+            return;
+        }
+        self.compute_subset_forces_and_velocities(&four_nodes, sigma_ext, params);
 
         let r_dis = 1.8 * params.r_ann;
 
@@ -925,6 +1085,7 @@ impl DislocationNet {
             if self.nodes[nid].is_none() || self.node(nid).arms.len() != 4 {
                 continue;
             }
+            self.compute_subset_forces_and_velocities(&[nid], sigma_ext, params);
             let base_snapshot = self.clone();
             let p_orig = self.node(nid).force.dot(self.node(nid).vel);
             let arms = self.node(nid).arms.clone();
@@ -1006,7 +1167,7 @@ impl DislocationNet {
                 };
                 if cand.check_invariants().is_err() {
                     continue;
-                }
+                };
 
                 // Ensure newly reconnected non-incident segments around P and Q have clearance > 1.02 * r_ann
                 if b_p.is_zero() {
@@ -1032,7 +1193,7 @@ impl DislocationNet {
                     }
                 }
 
-                cand.compute_forces_and_velocities(sigma_ext, params);
+                cand.compute_subset_forces_and_velocities(&[cp_id, cq_id], sigma_ext, params);
                 let vp = cand.node(cp_id).vel;
                 let vq = cand.node(cq_id).vel;
                 let fp = cand.node(cp_id).force;
