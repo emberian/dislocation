@@ -1,4 +1,7 @@
 //! Reproduce the finite BCC collision experiments in CATALOGUE.md.
+#[path = "catalogue/railgun.rs"]
+mod railgun;
+
 use dislocation::catalogue::{build_prismatic_hexagon, prismatic_volume};
 use dislocation::crystal::{Burgers, SlipPlane};
 use dislocation::network::{DislocationNet, SimParams};
@@ -6,9 +9,14 @@ use dislocation::vec3::{segment_closest_points, Mat3, Vec3};
 
 const A: Burgers = Burgers::B111_PPP;
 const B: Burgers = Burgers::new(1, -1, -1);
+const J: Burgers = Burgers::new(2, 0, 0);
 const R: f64 = 8.;
 const OFFSETS: [f64; 5] = [0., 0.4, 0.8, 1.2, 2.];
 const BIASES: [f64; 3] = [0., 0.004, 0.010];
+fn is_post(b: Burgers) -> bool {
+    b == J || b == J.neg()
+}
+
 fn normal() -> Vec3 {
     SlipPlane([1, -1, 0]).unit_normal().unwrap()
 }
@@ -82,7 +90,7 @@ fn state(net: &DislocationNet) -> State {
                 moment += (q + node.pos) * (0.5 * len);
                 length += len;
                 s.segs += 1;
-                if arm.b == Burgers::new(2, 0, 0) || arm.b == Burgers::new(-2, 0, 0) {
+                if is_post(arm.b) {
                     s.j100 += len;
                 }
             }
@@ -223,10 +231,14 @@ fn pairs(class: &str, collinear: bool, sign: i32) {
 // Closed return circuit carrying a long straight edge in the primary plane.
 // The front arm runs along m, and positive resolved shear loads it outward.
 fn carrier(front: Vec3) -> DislocationNet {
+    rectangular_carrier(front, 4., 4.)
+}
+
+fn rectangular_carrier(front: Vec3, half_width_r: f64, depth_r: f64) -> DislocationNet {
     let u = A.to_cartesian();
     let m = normal().cross(u);
-    let half = m * (4. * R);
-    let depth = u * (4. * R);
+    let half = m * (half_width_r * R);
+    let depth = u * (depth_r * R);
     let mut net = DislocationNet::new();
     net.add_closed_loop(
         &[
@@ -262,7 +274,7 @@ fn gap(a: &DislocationNet, b: &DislocationNet) -> f64 {
 fn longest_post(net: &DislocationNet) -> (Vec3, Vec3) {
     net.segments()
         .into_iter()
-        .filter(|s| s.b == Burgers::new(2, 0, 0) || s.b == Burgers::new(-2, 0, 0))
+        .filter(|s| is_post(s.b))
         .map(|s| (net.node(s.u).pos, net.node(s.v).pos))
         .max_by(|(p, q), (r, s)| (*q - *p).norm_sq().total_cmp(&(*s - *r).norm_sq()))
         .unwrap()
@@ -325,7 +337,7 @@ fn site_fraction(net: &DislocationNet, p: Vec3, q: Vec3) -> f64 {
     let axis = (q - p) / len;
     let mut intervals = Vec::new();
     for s in net.segments() {
-        if s.b != Burgers::new(2, 0, 0) && s.b != Burgers::new(-2, 0, 0) {
+        if !is_post(s.b) {
             continue;
         }
         let a = net.node(s.u).pos - p;
@@ -574,10 +586,15 @@ fn sensitivity() {
 }
 
 fn main() {
-    header();
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args.is_empty() {
         args.push("all".to_string());
+    }
+    if args
+        .iter()
+        .any(|s| !matches!(s.as_str(), "railgun" | "load100"))
+    {
+        header();
     }
     for cmd in args {
         match cmd.as_str() {
@@ -593,6 +610,8 @@ fn main() {
                 line_collision(B, "IV partner");
                 composition();
                 sensitivity();
+                railgun::threshold_load(&post);
+                railgun::railgun();
             }
             "I-" => pairs("I−", true, -1),
             "I+" => pairs("I+", true, 1),
@@ -603,10 +622,12 @@ fn main() {
             "IVa" => line_collision(A, "IV same"),
             "IVb" => line_collision(B, "IV partner"),
             "build" => composition(),
+            "railgun" => railgun::railgun(),
+            "load100" => railgun::threshold_load(&binary()),
             "sensitivity" => sensitivity(),
             _ => {
                 eprintln!(
-                    "Expected all, I-, I+, II, load, III, IIIc, IVa, IVb, build or sensitivity"
+                    "Expected all, I-, I+, II, load, III, IIIc, IVa, IVb, build, sensitivity, railgun or load100"
                 );
                 std::process::exit(2);
             }
