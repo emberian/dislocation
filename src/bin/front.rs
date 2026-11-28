@@ -226,11 +226,11 @@ fn sheets(f: &mut Front) {
 
 // One connected surface arch with a submerged flat crest between its two
 // troughs. Clipping this crest can split one active component into two.
-fn hairpin(f: &mut Front) {
+fn folded_points(f: &Front) -> [Vec3; 6] {
     let bh = f.params.axis.lab(B.to_cartesian()).normalized().unwrap();
     let h = Vec3::Z.cross(bh).normalized().unwrap();
     let up = bh.cross(h);
-    let corners = [
+    [
         (-40., 0.),
         (-28., -16.),
         (-12., -1.5),
@@ -238,7 +238,10 @@ fn hairpin(f: &mut Front) {
         (28., -16.),
         (40., 0.),
     ]
-    .map(|(s, z)| h * s + up * (z / up.z()));
+    .map(|(s, z)| h * s + up * (z / up.z()))
+}
+fn hairpin(f: &mut Front) {
+    let corners = folded_points(f);
     let mut prev = f.net.alloc_node(corners[0]);
     for ab in corners.windows(2) {
         let d = ab[1] - ab[0];
@@ -251,22 +254,46 @@ fn hairpin(f: &mut Front) {
     }
 }
 
+fn meshed_link(f: &mut Front, u: usize, v: usize, b: Burgers) {
+    let p = f.net.node(u).pos;
+    let d = f.net.node(v).pos - p;
+    let n = (d.norm() / f.params.mesh).ceil().max(1.) as usize;
+    let mut prev = u;
+    for k in 1..n {
+        let next = f.net.alloc_node(p + d * (k as f64 / n as f64));
+        link(f, prev, next, b);
+        prev = next;
+    }
+    link(f, prev, v, b);
+}
+
+// The two troughs are triple nodes. A buried [−200] chord closes a loop
+// with the primitive upper crest. The outer arms carry the exact sum.
+fn anchored_hairpin(f: &mut Front) {
+    let pts = folded_points(f);
+    let ids = pts.map(|p| f.net.alloc_node(p));
+    let bridge = Burgers::new(-2, 0, 0);
+    let outer = B.add(bridge);
+    for (i, w) in ids.windows(2).enumerate() {
+        meshed_link(f, w[0], w[1], if i == 0 || i == 4 { outer } else { B });
+    }
+    meshed_link(f, ids[1], ids[4], bridge);
+}
+
 // Number of independent connected pieces with at least one active outcrop.
-fn components(f: &Front) -> (usize, usize, f64) {
-    let mut previous_tips: Vec<Vec3> = Vec::new();
-    let mut gap = f64::INFINITY;
+fn visit_components(f: &Front, mut visit: impl FnMut(&[Vec3], f64)) {
     let mut seen = BTreeSet::new();
-    let mut active = 0;
-    let mut total = 0;
+
     for i in f.net.active_node_ids() {
         if !seen.insert(i) {
             continue;
         }
-        total += 1;
+        let mut depth = 0.0_f64;
         let mut stack = vec![i];
         let mut tips = Vec::new();
         while let Some(j) = stack.pop() {
             let n = f.net.node(j);
+            depth = depth.max(f.z - n.pos.z());
             if n.arms.len() == 1 {
                 tips.push(n.pos);
             }
@@ -276,16 +303,26 @@ fn components(f: &Front) -> (usize, usize, f64) {
                 }
             }
         }
-        for &p in &tips {
-            for &q in &previous_tips {
-                gap = gap.min((p - q).norm());
-            }
-        }
+        visit(&tips, depth);
+    }
+}
+fn components(f: &Front) -> (usize, usize, f64) {
+    let mut previous_tips: Vec<Vec3> = Vec::new();
+    let mut gap = f64::INFINITY;
+    let mut active = 0;
+    let mut total = 0;
+    visit_components(f, |tips, _| {
+        total += 1;
         if !tips.is_empty() {
-            previous_tips.extend(tips);
+            for &p in tips {
+                for &q in &previous_tips {
+                    gap = gap.min((p - q).norm());
+                }
+            }
+            previous_tips.extend_from_slice(tips);
             active += 1;
         }
-    }
+    });
     (active, total, gap)
 }
 fn crest_depth(f: &Front) -> f64 {
@@ -423,6 +460,130 @@ fn budding(base: FrontParams) {
         }
     }
 }
+// Width is the largest lateral tip-to-tip separation on an active component.
+// Record individual widths/depths so two distant daughters cannot masquerade
+// as one wide U. Emit every surface event and every phase boundary.
+fn generation_runs(base: FrontParams) {
+    println!("seed,drive,H,z,osmotic,active,tips,widths,depths,shallowest_100_depth,peak_active,peak_tips,piercings,dissolved,closures,zips,unzips,pair_birth_minus_closure_per100,net_pairs_per100,max_daughter_width_in_dwell,previous_z,previous_widths,previous_depths");
+    for (seed, drive, first, dwell, h) in [
+        ("W", "reference", 240., 0.08, 50.),
+        ("W", "steady", 240., 0.10, 50.),
+        ("bridge", "steady", 240., 0.10, 50.),
+        ("W", "pulse0", 30., 0., 50.),
+        ("W", "pulse-", 30., -0.04, 50.),
+        ("W", "early0", 4., 0., 50.),
+        ("W", "early-", 4., -0.04, 50.),
+        ("bridge", "steady", 240., 0.10, 320.),
+        ("W", "early0", 4., 0., 320.),
+    ] {
+        let mut f = Front::new(FrontParams {
+            axis: GrowthAxis::Z001,
+            climb: 2.,
+            speed: 0.04,
+            eta: 0.035,
+            osmotic: 0.10,
+            patch_area: 10000.,
+            archive_depth: h,
+            ..base
+        });
+        if seed == "bridge" {
+            anchored_hairpin(&mut f);
+        } else {
+            hairpin(&mut f);
+        }
+        f.finish_seed().unwrap();
+        let seed_tips = f.outcrops().len();
+        let mut peak_active = 0;
+        let mut peak_tips = 0;
+        let mut previous = None;
+        let mut pre_geometry = (0., Vec::new(), Vec::new());
+        let mut last_bin = 0;
+        let mut max_dwell_width = 0.0_f64;
+        let mut record = |s: &Front, checkpoint: bool| {
+            let mut widths = Vec::new();
+            let mut depths = Vec::new();
+            let mut tips = 0;
+            visit_components(s, |ps, depth| {
+                if ps.is_empty() {
+                    return;
+                }
+                let mut width = 0.0_f64;
+                for (i, p) in ps.iter().enumerate() {
+                    for q in &ps[i + 1..] {
+                        width = width.max((*p - *q).norm());
+                    }
+                }
+                tips += ps.len();
+                widths.push(width);
+                depths.push(depth);
+            });
+            let active = widths.len();
+            let e = &s.events;
+            assert_eq!(
+                tips + e.dissolved_tips + 2 * e.closures,
+                seed_tips + e.piercings
+            );
+            peak_active = peak_active.max(active);
+            peak_tips = peak_tips.max(tips);
+            let state = (
+                active,
+                tips,
+                e.piercings,
+                e.closures,
+                e.dissolved_tips,
+                e.junctions,
+                e.unzips,
+            );
+            if s.params.osmotic <= 0. && active >= 2 {
+                max_dwell_width = widths.iter().copied().fold(max_dwell_width, f64::max);
+            }
+            let bin = (s.z / 5.) as usize;
+            let (pre_z, pre_widths, pre_depths) =
+                std::mem::replace(&mut pre_geometry, (s.z, widths, depths));
+            if previous == Some(state) && !checkpoint && bin == last_bin {
+                return;
+            }
+            previous = Some(state);
+            last_bin = bin;
+            let bridge_depth = s
+                .net
+                .segments()
+                .iter()
+                .filter(|e| e.b.is_junction_100())
+                .map(|e| s.z - s.net.node(e.u).pos.z().max(s.net.node(e.v).pos.z()))
+                .fold(f64::INFINITY, f64::min);
+            let list = |xs: &[f64]| {
+                xs.iter()
+                    .map(|x| format!("{x:.3}"))
+                    .collect::<Vec<_>>()
+                    .join("|")
+            };
+            let pair_excess = e.piercings as f64 / 2. - e.closures as f64;
+            let per100 = if s.z > 0. { 100. / s.z } else { f64::NAN };
+            println!("{seed},{drive},{h},{:.6},{:.2},{active},{tips},{},{},{bridge_depth:.4},{peak_active},{peak_tips},{},{},{},{},{},{:.6},{:.6},{max_dwell_width:.3},{pre_z:.6},{},{}",
+                s.z,s.params.osmotic,list(&pre_geometry.1),list(&pre_geometry.2),e.piercings,e.dissolved_tips,e.closures,e.junctions,e.unzips,
+                per100*pair_excess,per100*(pair_excess-e.dissolved_tips as f64/2.),list(&pre_widths),list(&pre_depths));
+        };
+        let high = if drive == "reference" { 0.08 } else { 0.10 };
+        f.params.osmotic = high;
+        record(&f, true);
+        let mut phase_end = first;
+        for z in 1..=240 {
+            let target = z as f64;
+            if target == phase_end || [2, 8, 30, 100, 240].contains(&z) {
+                advance(&mut f, target, |s| record(s, (s.z - target).abs() < 1e-9));
+            }
+            if target == phase_end {
+                phase_end += 30.;
+                f.params.osmotic = if f.params.osmotic == high {
+                    dwell
+                } else {
+                    high
+                };
+            }
+        }
+    }
+}
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
@@ -446,9 +607,10 @@ fn main() {
         "spacing" => survival_spacing(p),
         "climb" => climb_runs(p),
         "budding" => budding(p),
+        "generations" => generation_runs(p),
         _ => {
             eprintln!(
-                "usage: front fidelity|spacing|climb|budding [--dt T] [--mesh L] [--max-motion D]"
+                "usage: front fidelity|spacing|climb|budding|generations [--dt T] [--mesh L] [--max-motion D]"
             );
             std::process::exit(2);
         }

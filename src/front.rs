@@ -2,7 +2,7 @@
 //! laboratory frame (front normal +z). Burgers and Miller indices are in the crystal frame.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::crystal::Burgers;
+use crate::crystal::{Burgers, SlipPlane};
 use crate::elasticity::{
     segment_core_force_node_i, segment_elastic_self_force_node4, segment_stress_nonsingular,
     ElasticParams,
@@ -136,7 +136,8 @@ pub struct FrontEvents {
     pub dissolved_tips: usize, // pre-existing outcrops lost with a melting crest
     pub closures: usize,       // opposite-sign surface pairs
     pub reconnections: usize,
-    pub junctions: usize,
+    pub junctions: usize, // resolved binary segments nucleated
+    pub unzips: usize,    // collapsed binary segments released
 }
 #[derive(Debug, Clone, Copy)]
 struct Tip {
@@ -337,7 +338,7 @@ impl Front {
         self.net.merge_nodes(u, v, p);
         self.events.closures += 1;
     }
-    fn velocities(&self, edges: &[SegmentRecord]) -> Vec<Vec3> {
+    fn velocities(&self, edges: &[SegmentRecord]) -> (Vec<Vec3>, Vec<Mat3>) {
         let count = self.net.nodes.len();
         let mut force = vec![Vec3::ZERO; count];
         let mut drag = vec![Mat3::ZERO; count];
@@ -412,7 +413,12 @@ impl Front {
             };
             for (k, id) in [s.u, s.v].into_iter().enumerate() {
                 let w = len * 0.5;
-                let mc = climb_mobility(p.climb, self.z - self.net.node(id).pos.z(), p.ell_gamma);
+                let climb = if s.b.is_junction_100() {
+                    0.02 * p.climb
+                } else {
+                    p.climb
+                };
+                let mc = climb_mobility(climb, self.z - self.net.node(id).pos.z(), p.ell_gamma);
                 let mut local = Mat3::outer(g, g) * (1. / mg) + Mat3::outer(t, t);
                 if mc > 1e-10 {
                     local += Mat3::outer(c, c) * (1. / mc);
@@ -432,10 +438,10 @@ impl Front {
             .enumerate()
             .map(|(id, slot)| {
                 let Some(n) = slot else {
-                    return Vec3::ZERO;
+                    return (Vec3::ZERO, Mat3::ZERO);
                 };
-                if self.z - n.pos.z() >= p.archive_depth || weight[id] <= EPS || n.arms.len() >= 4 {
-                    return Vec3::ZERO;
+                if self.z - n.pos.z() >= p.archive_depth || weight[id] <= EPS {
+                    return (Vec3::ZERO, Mat3::ZERO);
                 }
                 if self.tips.contains_key(&id) {
                     constraints[id].push(Vec3::Z);
@@ -447,23 +453,32 @@ impl Front {
                 let axes = [Vec3::X, Vec3::Y, Vec3::Z];
                 let [x, y, z] = axes
                     .map(|e| proj.mul_vec(drag.mul_vec(proj.mul_vec(e))) + (e - proj.mul_vec(e)));
-                let rhs = proj.mul_vec(force[id]);
                 let det = x.dot(y.cross(z));
                 if det <= 0. {
-                    return Vec3::ZERO;
+                    return (Vec3::ZERO, Mat3::ZERO);
                 }
-                proj.mul_vec(
-                    Vec3::new(
-                        rhs.dot(y.cross(z)),
-                        x.dot(rhs.cross(z)),
-                        x.dot(y.cross(rhs)),
-                    ) / det,
-                )
+                let solve = |f| {
+                    let rhs = proj.mul_vec(f);
+                    proj.mul_vec(
+                        Vec3::new(
+                            rhs.dot(y.cross(z)),
+                            x.dot(rhs.cross(z)),
+                            x.dot(y.cross(rhs)),
+                        ) / det,
+                    )
+                };
+                let response = Mat3(axes.map(|axis| solve(axis).0)).transpose();
+                (solve(force[id]), response)
             })
-            .collect()
+            .unzip()
     }
 
-    fn contact(&self, edges: &[SegmentRecord], motion: &[Vec3]) -> Option<(f64, Contact)> {
+    fn contact(
+        &self,
+        edges: &[SegmentRecord],
+        motion: &[Vec3],
+        growth: f64,
+    ) -> Option<(f64, Contact)> {
         let mut first = None;
         let mut limit = 1.;
         let r = self.params.capture;
@@ -510,7 +525,7 @@ impl Front {
                     };
                     let pa = line_hit(0, a);
                     let pb = line_hit(2, b);
-                    if self.z - pa.z().min(pb.z()) >= self.params.archive_depth {
+                    if self.z + growth * time - pa.z().min(pb.z()) >= self.params.archive_depth {
                         continue;
                     }
                     // A short mesh edge or an existing junction can place
@@ -550,89 +565,207 @@ impl Front {
                     if limit == time && first.is_some() {
                         continue;
                     }
+                    let at = std::array::from_fn(|i| points[i] + delta[i] * time);
+                    let mut center = (pa + pb) * 0.5;
+                    center.0[2] = center.z().min(self.z + growth * time - r * 0.25);
+                    let contact = if let Some(reaction) = self.strand_reaction(s, q, at, center) {
+                        reaction
+                    } else if let Some(block) = core_constraint(ids, points, delta, r) {
+                        block
+                    } else {
+                        continue;
+                    };
                     limit = time;
-                    first = Some((time, Contact::Strands(s, q, a, b)));
+                    first = Some((time, contact));
                 }
             }
         }
         first
     }
-    // Snap captures to a nearby material node, so a third strand joining an
-    // existing junction reuses that junction. Preserve surface endpoints.
-    fn contact_node(&mut self, s: SegmentRecord, f: f64) -> usize {
-        let l = (self.net.node(s.v).pos - self.net.node(s.u).pos).norm();
-        for (id, dist) in [(s.u, l * f), (s.v, l * (1. - f))] {
-            if dist <= self.params.capture
-                && !self.tips.contains_key(&id)
-                && self.z - self.net.node(id).pos.z() < self.params.archive_depth
-            {
-                return id;
-            }
+
+    fn strand_reaction(
+        &self,
+        s: SegmentRecord,
+        mut q: SegmentRecord,
+        points: [Vec3; 4],
+        center: Vec3,
+    ) -> Option<Contact> {
+        let [p0, p1, p2, p3] = points;
+        let ds = p1 - p0;
+        let dq = p3 - p2;
+        // Orient both chords in the same local line sense. Reversing a
+        // segment reverses both its tangent and its signed Burgers vector.
+        let alignment = ds.dot(dq);
+        // At a right angle either pairing has the same chord projection.
+        // Prefer a Frank-favorable binary product in this degenerate case.
+        if alignment == 0.
+            && (!s.b.is_glissile_111() || !q.b.is_glissile_111() || s.b == q.b || s.b == q.b.neg())
+        {
+            return None;
         }
-        let inset = (0.5 * self.params.capture / l.max(EPS)).min(0.4);
-        self.net
-            .bisect_segment(s.u, s.v, f.clamp(inset, 1. - inset))
-            .unwrap()
+        let reverse = alignment < 0. || (alignment == 0. && s.b.add(q.b.neg()).is_junction_100());
+        let tangent = if reverse {
+            std::mem::swap(&mut q.u, &mut q.v);
+            q.b = q.b.neg();
+            -dq
+        } else {
+            dq
+        };
+        let product = s.b.add(q.b);
+        if product.is_zero() {
+            let length = |u, v, x: Vec3, y: Vec3| {
+                if self.tips.contains_key(&u) && self.tips.contains_key(&v) {
+                    (x - center).norm() + (y - center).norm()
+                } else {
+                    (x - y).norm()
+                }
+            };
+            let (start, end) = if reverse { (p3, p2) } else { (p2, p3) };
+            let new_len = length(s.u, q.u, p0, start) + length(q.v, s.v, end, p1);
+            if new_len + self.params.capture * 0.25 < ds.norm() + dq.norm() {
+                return Some(Contact::Splice(s, q, center));
+            }
+        } else if product.is_junction_100() && s.b.is_glissile_111() && q.b.is_glissile_111() {
+            let axis = (ds.normalized()? + tangent.normalized()?).normalized()?;
+            return Some(Contact::Zip(s, q, center, axis));
+        }
+        None
     }
+
     fn react(&mut self, contact: Contact) {
         match contact {
             Contact::Tips(i, j) => self.close_tips(i, j),
-            Contact::Strands(s, mut q, a, mut b) => {
-                if s.b == q.b.neg() {
-                    std::mem::swap(&mut q.u, &mut q.v);
-                    q.b = q.b.neg();
-                    b = 1. - b;
+            Contact::Splice(s, q, center) => {
+                self.cut(s.u, s.v);
+                self.cut(q.u, q.v);
+                for (u, v, plane) in [(s.u, q.u, s.plane), (q.v, s.v, q.plane)] {
+                    if self.tips.contains_key(&u) && self.tips.contains_key(&v) {
+                        let id = self.net.alloc_node(center);
+                        self.net.connect(u, id, s.b, plane);
+                        self.net.connect(id, v, s.b, plane);
+                    } else {
+                        self.net.connect(u, v, s.b, plane);
+                    }
                 }
-                let [p0, p1, p2, p3] = [s.u, s.v, q.u, q.v].map(|i| self.net.node(i).pos);
-                let hit1 = p0 + (p1 - p0) * a;
-                let hit2 = p2 + (p3 - p2) * b;
-                let mut center = (hit1 + hit2) * 0.5;
-                center.0[2] = center.z().min(self.z - self.params.capture * 0.25);
-                // Four distal arms can meet only if eliminating opposed line
-                // sense shortens the line. Avoid repeated exchanges of the
-                // same two folds at zero elapsed time.
-                let pairs = [(s.u, q.v, s.plane), (q.u, s.v, q.plane)];
-                let inward = |u, v| self.tips.contains_key(&u) && self.tips.contains_key(&v);
-                let new_len: f64 = pairs
-                    .iter()
-                    .map(|&(u, v, _)| {
-                        let (x, y) = (self.net.node(u).pos, self.net.node(v).pos);
-                        if inward(u, v) {
-                            (x - center).norm() + (y - center).norm()
-                        } else {
-                            (x - y).norm()
-                        }
-                    })
-                    .sum();
-                let old_len = (p1 - p0).norm() + (p3 - p2).norm();
-                if s.b == q.b
-                    && (p1 - p0).dot(p3 - p2) < 0.
-                    && new_len + self.params.capture * 0.25 < old_len
-                {
-                    self.cut(s.u, s.v);
-                    self.cut(q.u, q.v);
-                    for (u, v, plane) in pairs {
-                        if self.tips.contains_key(&u) && self.tips.contains_key(&v) {
-                            let id = self.net.alloc_node(center);
-                            self.net.connect(u, id, s.b, plane);
-                            self.net.connect(id, v, s.b, plane);
-                        } else {
-                            self.net.connect(u, v, s.b, plane);
-                        }
+                for id in [s.u, s.v, q.u, q.v] {
+                    if self.net.node(id).arms.is_empty() {
+                        self.delete_isolated(id);
                     }
-                    for id in [s.u, s.v, q.u, q.v] {
-                        if self.net.node(id).arms.is_empty() {
-                            self.delete_isolated(id);
-                        }
-                    }
-                    self.events.reconnections += 1;
-                } else {
-                    let u = self.contact_node(s, a);
-                    let v = self.contact_node(q, b);
-                    self.net.merge_nodes(u, v, center);
-                    self.events.junctions += 1;
+                }
+                self.events.reconnections += 1;
+            }
+            Contact::Zip(s, q, mut center, axis) => {
+                let half = axis * (0.5 * self.params.capture);
+                center.0[2] = center
+                    .z()
+                    .min(self.z - half.z().abs() - self.params.capture * 0.25);
+                let j0 = self.net.alloc_node(center - half);
+                let j1 = self.net.alloc_node(center + half);
+                for edge in [s, q] {
+                    self.cut(edge.u, edge.v);
+                    self.net.connect(edge.u, j0, edge.b, edge.plane);
+                    self.net.connect(j1, edge.v, edge.b, edge.plane);
+                }
+                self.net
+                    .connect(j0, j1, s.b.add(q.b), SlipPlane::UNCONSTRAINED);
+                self.events.junctions += 1;
+            }
+            Contact::Block { .. } => {
+                unreachable!("unilateral constraints precede topology changes")
+            }
+        }
+    }
+
+    // At a contracted binary core the two parent chords can detach once
+    // straightening their arms gives two independent, core-clear strands.
+    fn unzip(&mut self) {
+        let r = self.params.capture;
+        for s in self
+            .net
+            .segments()
+            .into_iter()
+            .filter(|s| s.b.is_junction_100())
+        {
+            let (u, v) = (self.net.node(s.u), self.net.node(s.v));
+            if u.arms.len() != 3
+                || v.arms.len() != 3
+                || (u.pos - v.pos).norm() >= r * 0.5
+                || self.z - u.pos.z().min(v.pos.z()) >= self.params.archive_depth
+            {
+                continue;
+            }
+            let center = (u.pos + v.pos) * 0.5;
+            let mut parents = Vec::new();
+            for a in u.arms.iter().filter(|a| a.b.is_glissile_111()) {
+                if let Some(b) = v.arms.iter().find(|b| a.b == b.b.neg() && b.to != a.to) {
+                    let p = self.net.node(a.to).pos;
+                    let q = self.net.node(b.to).pos;
+                    let (t, _, _) = segment_closest_points(p, q, center, center);
+                    let mut bend = p + (q - p) * t;
+                    bend.0[2] = bend.z().min(self.z - r * 0.25);
+                    parents.push((*a, *b, [p, bend, q]));
                 }
             }
+            let [first, second] = parents.as_slice() else {
+                continue;
+            };
+            if first.2.windows(2).any(|a| {
+                second
+                    .2
+                    .windows(2)
+                    .any(|b| segment_closest_points(a[0], a[1], b[0], b[1]).2 <= r)
+            }) {
+                continue;
+            }
+            self.cut(s.u, s.v);
+            for (a, b, _) in &parents {
+                self.cut(s.u, a.to);
+                self.cut(s.v, b.to);
+            }
+            for (k, (a, b, pts)) in parents.into_iter().enumerate() {
+                let id = if k == 0 { s.u } else { s.v };
+                self.net.node_mut(id).pos = pts[1];
+                self.net.connect(id, a.to, a.b, a.plane);
+                self.net.connect(id, b.to, b.b, b.plane);
+            }
+            self.events.unzips += 1;
+        }
+    }
+
+    fn resolve_contacts(
+        &self,
+        edges: &[SegmentRecord],
+        motion: &mut [Vec3],
+        response: &[Mat3],
+        growth: f64,
+    ) -> Option<(f64, Contact)> {
+        let mut iterations = 0;
+        loop {
+            let event = self.contact(edges, motion, growth);
+            let Some((
+                _,
+                Contact::Block {
+                    i,
+                    j,
+                    normal,
+                    missing,
+                },
+            )) = event
+            else {
+                return event;
+            };
+            let a = response[i].mul_vec(normal);
+            let b = response[j].mul_vec(normal);
+            let compliance = normal.dot(a + b);
+            assert!(
+                compliance > 1e-16,
+                "incompatible prescribed motions at core contact"
+            );
+            let impulse = missing / compliance;
+            motion[i] += a * impulse;
+            motion[j] -= b * impulse;
+            iterations += 1;
+            assert!(iterations < 500, "unresolved core contact at {}", self.z);
         }
     }
 
@@ -643,7 +776,7 @@ impl Front {
         assert!(dt > 0. && dt.is_finite());
         let p = self.params;
         let edges = self.net.segments();
-        let vel = self.velocities(&edges);
+        let (vel, response) = self.velocities(&edges);
         let vmax = vel.iter().map(|v| v.norm()).fold(0., f64::max);
         let dt = dt
             .min(p.max_dt)
@@ -653,8 +786,23 @@ impl Front {
         for &i in self.tips.keys() {
             motion[i].0[2] = p.speed * dt;
         }
-        let hit = self.contact(&edges, &motion);
-        let fraction = hit.as_ref().map_or(1., |(f, _)| *f);
+        let hit = self.resolve_contacts(&edges, &mut motion, &response, p.speed * dt);
+        // A contact impulse can be oblique in anisotropic drag. Limit the
+        // actual mechanical motion, including that impulse, before deposition.
+        let corrected_max = motion
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| {
+                if self.tips.contains_key(&i) {
+                    Vec3::new(d.x(), d.y(), 0.).norm()
+                } else {
+                    d.norm()
+                }
+            })
+            .fold(0., f64::max);
+        let safe = (p.max_motion / corrected_max.max(EPS)).min(1.);
+        let hit = hit.filter(|(time, _)| *time <= safe);
+        let fraction = hit.as_ref().map_or(safe, |(f, _)| *f);
         let elapsed = dt * fraction;
         let dz = p.speed * elapsed;
         let stress = self.stress();
@@ -662,8 +810,15 @@ impl Front {
         for s in &edges {
             let a = self.net.node(s.u).pos;
             let d = self.net.node(s.v).pos;
-            let da = vel[s.u] * elapsed;
-            let dd = vel[s.v] * elapsed;
+            let mechanical = |id| {
+                let mut d: Vec3 = motion[id] * fraction;
+                if self.tips.contains_key(&id) {
+                    d.0[2] = 0.;
+                }
+                d
+            };
+            let da = mechanical(s.u);
+            let dd = mechanical(s.v);
             // Trapezoidal swept area of mechanical motion. Kinematic
             // addition of fresh line at the liquid does no plastic work.
             let area = (d - a + (dd - da) * 0.5).cross((da + dd) * 0.5);
@@ -704,6 +859,7 @@ impl Front {
         }
         self.clip_melt();
         self.remesh();
+        self.unzip();
         self.check_front_invariants()
             .unwrap_or_else(|e| panic!("front at {}: {e}", self.z));
         elapsed
@@ -760,7 +916,46 @@ impl Front {
 #[derive(Debug, Copy, Clone)]
 enum Contact {
     Tips(usize, usize),
-    Strands(SegmentRecord, SegmentRecord, f64, f64),
+    Splice(SegmentRecord, SegmentRecord, Vec3),
+    Zip(SegmentRecord, SegmentRecord, Vec3, Vec3),
+    Block {
+        i: usize,
+        j: usize,
+        normal: Vec3,
+        missing: f64,
+    },
+}
+
+// A separating plane through the initial closest points bounds both whole
+// chords. Keep its signed gap throughout the linear substep. A pre-existing
+// overlap can slide or open; only further penetration needs an impulse.
+fn core_constraint(ids: [usize; 4], p: [Vec3; 4], d: [Vec3; 4], radius: f64) -> Option<Contact> {
+    let (a, b, dist) = segment_closest_points(p[0], p[1], p[2], p[3]);
+    let t = p[1] - p[0];
+    let q = p[3] - p[2];
+    let normal = (p[0] + t * a - p[2] - q * b)
+        .normalized()
+        .or_else(|| t.cross(q).normalized())
+        .or_else(|| t.cross(Vec3::Z).normalized())
+        .unwrap_or(Vec3::X);
+    let mut largest = 1e-7 * radius;
+    let mut block = None;
+    for i in [0, 1] {
+        for j in [2, 3] {
+            let gap = normal.dot(p[i] - p[j]);
+            let missing = dist.min(radius).min(gap) - gap - normal.dot(d[i] - d[j]);
+            if missing > largest {
+                largest = missing;
+                block = Some(Contact::Block {
+                    i: ids[i],
+                    j: ids[j],
+                    normal,
+                    missing,
+                });
+            }
+        }
+    }
+    block
 }
 
 /// Leftmost core contact of two segments moving linearly during a step.
@@ -945,15 +1140,117 @@ mod tests {
         f.net.add_closed_loop(&ring, b, None);
         f.finish_seed().unwrap();
         let segs = f.net.segments();
-        let no_osm = f.velocities(&segs);
+        let no_osm = f.velocities(&segs).0;
         f.params.osmotic = 0.1;
-        let no_climb = f.velocities(&segs);
+        let no_climb = f.velocities(&segs).0;
         assert!((no_osm[0] - no_climb[0]).norm() < 1e-12);
         f.params.climb = 2.;
-        let on = f.velocities(&segs);
+        let on = f.velocities(&segs).0;
         f.params.osmotic = 0.;
-        let mechanical = f.velocities(&segs);
+        let mechanical = f.velocities(&segs).0;
         assert!((on[0] - mechanical[0]).norm() > 0.01);
+    }
+    // Two surface arches whose long, buried chords meet within one core.
+    fn encounter(second: Burgers, parallel: bool, reversed: bool) -> Front {
+        let mut f = Front::new(FrontParams {
+            osmotic: 0.08,
+            ..FrontParams::default()
+        });
+        for (k, b) in [Burgers::B111_PPP, second].into_iter().enumerate() {
+            let (yl, yr) = if parallel {
+                (1.9 * k as f64, 1.9 * k as f64)
+            } else if k == 0 {
+                (-4., 4.)
+            } else {
+                (4., -4.)
+            };
+            let z = -7. + if parallel { 0. } else { k as f64 };
+            let mut pts = [
+                Vec3::new(-12., yl, 0.),
+                Vec3::new(-12., yl, z),
+                Vec3::new(12., yr, z),
+                Vec3::new(12., yr, 0.),
+            ];
+            let reverse = k == 1 && reversed;
+            if reverse {
+                pts.reverse();
+            }
+            let ids = pts.map(|p| f.net.alloc_node(p));
+            for pair in ids.windows(2) {
+                f.net.connect(
+                    pair[0],
+                    pair[1],
+                    if reverse { b.neg() } else { b },
+                    SlipPlane::UNCONSTRAINED,
+                );
+            }
+        }
+        f.finish_seed().unwrap();
+        f
+    }
+    #[test]
+    fn binary_junction_zips_moves_and_releases_its_parents() {
+        let other = Burgers::new(1, -1, -1);
+        for reversed in [false, true] {
+            let mut f = encounter(other, false, reversed);
+            assert_eq!(f.step(0.1), 0.);
+            let segs = f.net.segments();
+            let j = segs.iter().find(|s| s.b.is_junction_100()).unwrap();
+            assert_eq!(j.b, Burgers::new(2, 0, 0));
+            let (u, v) = (j.u, j.v);
+            let chord = f.net.node(v).pos - f.net.node(u).pos;
+            assert!((chord.norm() - f.params.capture).abs() < 1e-8);
+            assert_eq!(f.net.node(u).arms.len(), 3);
+            assert_eq!(f.net.node(v).arms.len(), 3);
+            let vel = f.velocities(&segs).0;
+            assert!((vel[v] - vel[u]).dot(chord).abs() > 1e-6);
+            assert!(f.step(0.1) > 0.);
+            assert!(((f.net.node(v).pos - f.net.node(u).pos).norm() - chord.norm()).abs() > 1e-8);
+            // Bring the mobile ends within the release radius and separate
+            // the two parent chords to exercise the inverse core reaction.
+            f.net.node_mut(v).pos -= chord * 0.8;
+            for i in 4..8 {
+                f.net.node_mut(i).pos += Vec3::Y * 16.;
+            }
+            f.unzip();
+            assert_eq!((f.events.junctions, f.events.unzips), (1, 1));
+            assert!(f.net.nodes.iter().flatten().all(|n| n.arms.len() <= 2));
+            f.check_front_invariants().unwrap();
+        }
+    }
+    #[test]
+    fn parallel_and_super_burgers_contacts_slide_without_sticking() {
+        for other in [Burgers::B111_PPP, Burgers::B111_PPM] {
+            let mut f = encounter(other, true, false);
+            let initial = f.net.node(1).pos;
+            for _ in 0..10 {
+                assert!(f.step(0.1) > 0.);
+            }
+            assert_eq!(f.events.junctions, 0);
+            assert!(f.net.nodes.iter().flatten().all(|n| n.arms.len() <= 2));
+            assert!((f.net.node(1).pos - initial).norm() > 1e-5);
+            assert!(f.net.node(5).pos.y() > f.net.node(1).pos.y());
+            f.check_front_invariants().unwrap();
+        }
+    }
+    #[test]
+    fn unilateral_core_stops_crossing_and_preserves_sliding() {
+        let f = encounter(Burgers::B111_PPP, true, false);
+        let edges = f.net.segments();
+        let (_, response) = f.velocities(&edges);
+        let mut d: Vec<_> = (0..8)
+            .map(|i| Vec3::X + Vec3::Y * if i < 4 { 2. } else { -2. })
+            .collect();
+        assert!(f.resolve_contacts(&edges, &mut d, &response, 0.).is_none());
+        let points: Vec<_> = (0..8).map(|i| f.net.node(i).pos + d[i]).collect();
+        for s in &edges[..3] {
+            for q in &edges[3..] {
+                let (_, _, gap) =
+                    segment_closest_points(points[s.u], points[s.v], points[q.u], points[q.v]);
+                assert!(gap >= 1.9 - 1e-6);
+            }
+        }
+        assert!(d.iter().map(|v| v.x()).sum::<f64>() > 1.);
     }
     #[test]
     fn detects_crossing_between_clear_endpoints() {
