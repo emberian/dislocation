@@ -60,16 +60,16 @@ All pairs below give **zero climb / climb amplitude 2** after 100 b. Length is
 | Geometry | Chemical force | Line length (b) | Shallowest depth (b) | All components | Tips | First event (b) | Climb-on counts¹ |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | sheets | 0 | 117.48 / 77.34 | 105.61 / 109.28 | 2 / 2 | 0 / 0 | — | 0/0/0/0 |
-| sheets | 0.08 | 117.48 / 100.25 | 105.61 / 105.59 | 2 / 1 | 0 / 0 | 4.63 | 0/0/0/2 |
+| sheets | 0.08 | 117.48 / 98.80 | 105.61 / 105.50 | 2 / 1 | 0 / 0 | 4.80 | 0/0/1/0 |
 | prism | 0 | 114.10 / 96.38 | 103.52 / 107.86 | 1 / 1 | 0 / 0 | — | 0/0/0/0 |
 | prism | 0.08 | 114.10 / 367.91 | 103.52 / 0.00 | 1 / 1 | 0 / 2 | 0.92 | 2/0/0/0 |
 | dipole | 0 | 347.38 / 139.77 | 0.00 / 106.59 | 1 / 1 | 2 / 0 | 7.60 | 0/1/0/0 |
 | hairpin | 0 | 313.96 / 302.71 | 0.00 / 0.00 | 1 / 1 | 2 / 2 | — | 0/0/0/0 |
 | hairpin | 0.08 | 313.96 / 300.21 | 0.00 / 0.00 | 1 / 1 | 2 / 2 | 0.60 | 4/1/2/0 |
 
-¹ New tips / surface closures / bulk exchanges of arms / captures at bulk junctions. Empty loops and previously existing tips can also dissolve into the liquid. A new pair of outcrops on a single clipped loop remains one connected arch.
+¹ New tips / surface closures / bulk exchanges of arms / binary ⟨100⟩ segments nucleated. Empty loops and previously existing tips can also dissolve into the liquid. A new pair of outcrops on a single clipped loop remains one connected arch.
 
-With the vacancy reservoir at equilibrium, climb shortened both prismatic seeds, and the 15 b threading dipole closed after 7.60 b. The closed arch remained in the archive. With the imposed chemical force of 0.08, the parallel sheets reached core contact at 4.63 b and ended as one buried network. The single prism pierced at 0.924 b and retained both new tips through 100 b. Mechanical stress and image attraction alone produced zero front piercings in these matched runs.
+With the vacancy reservoir at equilibrium, climb shortened both prismatic seeds, and the 15 b threading dipole closed after 7.60 b. The closed arch remained in the archive. With the imposed chemical force of 0.08, the parallel sheets reached core contact at 4.80 b, exchanged opposing arms, and ended as one buried network. The single prism pierced at 0.924 b and retained both new tips through 100 b. Mechanical stress and image attraction alone produced zero front piercings in these matched runs.
 
 ## 3. Budding and shared strain
 
@@ -99,6 +99,24 @@ The “dilute” control enlarges the strain reservoir to 10¹² b² while kee
 
 On [001] the driven pair made four tips and later joined into one connected network. On [110], B produced two surviving tips while A stayed buried, both in the common patch and in their solo runs. The [110] shared patch held 93.97% of its initial energy at 100 b. Finite drawdown reduced B’s integrated misfit work from 54.83 to 39.27 (28.4%) at fixed two-seed geometry. A’s work fell from 58.69 to 56.08 (4.4%). Orientation affected access to the front, and the shared finite reservoir affected mechanical work. The equal endpoint tip counts in finite and dilute controls leave no measured reproductive advantage attributable to strain depletion itself.
 
+## 4. Multi-generation runs and accreting-crust rates over 240 b
+
+To test why unanchored daughter U-arches closed before a second cleavage (`target/release/front generations` on `[001]`, area 10,000 b², speed 0.04, η = 0.035), two mechanisms were evolved through $\Delta z = 240\,b$: (i) **`bridge`**, which links the two 16 b-deep hairpin troughs by a buried `[−2,0,0]` segment (outer arms `½[−1,1,1]`, central crest `½[1,1,1]`, Kirchhoff-balanced at both triple nodes), and (ii) **oscillatory vacancy drives** (`pulse0`/`pulse−` toggling osmotic force between `0.10` and `0` or `−0.04` every `30 b`, and `early0`/`early−` switching to the dwell at `z = 4 b` right after initial cleavage). Extending `archive_depth` from `50 b` to `320 b > 240 b` removes artificial archive freezing throughout the run. Rates report gross pair excess $(P/2 - C)/G$ and net tip-pair change $(P/2 - C - D/2)/G$ per $100\,b$ ($G = 2.4$).
+
+| Seed | Drive | $H$ ($b$) | Peak arches / tips | Final arches / tips | $P / D / C$ | Gross pair rate / $100\,b$ | Net pair rate / $100\,b$ | Shallowest $\langle 100\rangle$ depth ($b$) |
+| --- | --- | ---: | :---: | :---: | :---: | ---: | ---: | ---: |
+| `W` | `reference` (`0.08`) | 50 | 2 / 4 | 1 / 2 | 4 / 2 / 1 | +0.417 | 0.000 | — |
+| `W` | `steady` (`0.10`) | 50 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+| `bridge` | `steady` (`0.10`) | 50 | 1 / 4 | 1 / 4 | 4 / 2 / 0 | +0.833 | +0.417 | 255.99 |
+| `W` | `pulse0` (`30 b`) | 50 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+| `W` | `pulse−` (`30 b`) | 50 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+| `W` | `early0` (`4 b`) | 50 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+| `W` | `early−` (`4 b`) | 50 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+| `bridge` | `steady` (`0.10`) | 320 | 1 / 4 | 1 / 4 | 4 / 2 / 0 | +0.833 | +0.417 | 255.99 |
+| `W` | `early0` (`4 b`) | 320 | 2 / 4 | 0 / 0 | 4 / 2 / 2 | 0.000 | −0.417 | — |
+
+The buried `[−2,0,0]` bridge eliminated surface pair closures (`C = 0`) and doubled the persistent outcrop count from 2 to 4 (`+0.417` net pairs per `100 b`) identically at $H = 50\,b$ and $H = 320\,b$: low $\langle 100\rangle$ mobility plus depth-quenched climb held the bridge $15.99\,b$ below $z_f(0)$ without archive arrest. Because all four outcrops remained tethered through that buried bridge (`active = 1`), this achieved $2 \to 4$ tip multiplication rather than disconnected component fission. All unanchored `W` pulse schedules reached two disconnected arches (`2 / 4`) and then closed both troughs (`C = 2`, `−0.417` net pairs per `100 b`), never reaching $\ge 3$ active components.
+
 ## Resolution and physical scope
 
 The timestep check halves both the time cap and maximum mechanical displacement. The finer mesh additionally halves the growth-knot spacing and maximum permitted segment length. The driven finite-patch hairpins gave the following outcomes.
@@ -114,7 +132,7 @@ The timestep check halves both the time cap and maximum mechanical displacement.
 
 Transient splitting recurred on both cuts at all three resolutions. The late [001] outcome changed from one surviving arch to complete loss. On [110] the hairpin still ended with one arch. In the shared [110] patch, B alone reached the front at all three resolutions, but the first piercing moved from 0.639 to 0.539 to 3.900 b. At fine resolution the finite/dilute work of A was 59.84/62.66 and that of B was 38.95/54.93. Finite drawdown still reduced B’s integrated work by 29.1% at this resolution.
 
-In the matched climb-on runs, the first sheet contact occurred at 4.63, 4.65 and 2.97 b under those same refinements. The coarse meshes resolved two bulk junction captures. The fine mesh resolved two exchanges of opposing arms. In all cases, two buried components became one. The driven prism’s first piercing occurred at 0.924, 0.820 and 0.747 b, leaving two tips at 100 b. The 15 b dipole’s first event shifted from 7.60 to 7.71 to 10.66 b. Only the finest run resolved a bulk exchange as well as the surface closure. The timestep and segment spacing both matter for event counts and growth heights.
+In the matched climb-on runs, the first sheet contact occurred at 4.80, 4.84 and 2.97 b under those same refinements. Every resolution resolved antiparallel arm exchanges that merged two buried components into one. The driven prism’s first piercing occurred at 0.924, 0.820 and 0.747 b, leaving two tips at 100 b. The 15 b dipole’s first event shifted from 7.60 to 7.71 to 10.66 b. Only the finest run resolved a bulk exchange as well as the surface closure. The timestep and segment spacing both matter for event counts and growth heights.
 
 The fine-mesh repeat of all 48 fidelity trajectories retained 106, 100, 98, 96 of 112 original tips at the four checkpoints. Its interval RMS drifts were 8.23, 8.26, 8.13, 8.21 b. All 48 tripod tips survived. Paired final tripod spacings differed by 35.25–41.29 b in matched environments. The fine-mesh ranges across environments were 45.61–83.05 b and 82.44–118.93 b for the narrow and wide parents. These ranges overlap. The matched-environment spacing distinction survives refinement, while a positive separation margin pooled across environments depends on mesh size.
 
@@ -124,17 +142,18 @@ The isolated [110] B prism also briefly reached two active components and four t
 
 Lengths are in primitive Burgers magnitudes b. Stress is in units of the near-melting effective shear modulus, and velocities use the edge-glide mobility as their reference. The simulations use the near-melt values C′ = 0.0158, c₄₄ = 0.1152, and μeff = 0.0755 in Coulomb energy-density units. The unstressed line kernel uses μ = 1, ν = 0.32, spreading width 2 b and core radius 0.5 b. The capture radius is 2 b. The default maximum timestep is 5 and maximum mechanical displacement per step is 0.6 b. Growth leaves a knot after approximately 10 b of tip travel. Long active segments are bisected above 20 b. [Constitutive equations and units](FRONT_DESIGN.md)
 
-Mirrored non-singular segments cancel the two tangential traction components of the line field at the liquid. The regularized line stress, core force and self-force use the repository’s elasticity routines. Endpoint loads use two-point Gaussian quadrature. The primitive glide mobility ranges from 0.25 for screws to 1 for edges with quadratic interpolation in edge character. The ⟨100⟩ glide mobility is 0.02. Endpoint drag combines all incident segments, with each glide-plane constraint enforced exactly at zero climb. A swept segment test uses a bound on relative endpoint speed to locate the earliest core encounter. Line shortening permits an exchange of antiparallel arms. Other bulk contacts merge at a junction, and unresolved nodes with four or more arms are sessile. Melt clipping acts on the piecewise-linear geometry at the accepted step. Numerical capture, clipping and remeshing limit event-time and daughter-lifetime accuracy. [Front integrator](src/front.rs) · [OpenDiS distance and relative-velocity calculation](https://github.com/OpenDiS/OpenDiS/blob/main/core/pydis/c/collision/GetMinDist2.c)
+Mirrored non-singular segments cancel the two tangential traction components of the line field at the liquid. The regularized line stress, core force and self-force use the repository’s elasticity routines. Endpoint loads use two-point Gaussian quadrature. The primitive glide mobility ranges from 0.25 for screws to 1 for edges with quadratic interpolation in edge character. An ⟨100⟩ arm has glide mobility 0.02 and 1/50 of the primitive climb mobility at equal depth. The projected drag law uses every incident arm. Swept contacts between primitive strands can shorten opposing arms by a splice or create a finite ⟨100⟩ bridge between two mobile triple nodes. A contracted bridge can release both parents. Repulsive cores can slide and separate under a unilateral normal constraint. Melt clipping acts on the piecewise-linear geometry at the accepted step. Numerical capture, clipping and remeshing limit event-time and daughter-lifetime accuracy. [Front integrator](src/front.rs) · [OpenDiS distance and relative-velocity calculation](https://github.com/OpenDiS/OpenDiS/blob/main/core/pydis/c/collision/GetMinDist2.c)
 
-The cooling length is 100 b. At depths 0.01 b and 41 b the normalized climb mobilities are 0.997902 and 0.000194790. At 40 b the suppression is already 4,173-fold. The model separately arrests all motion at 50 b while retaining buried lines as elastic sources. Epitaxial continuation is imposed at the moving interface. Misfit work includes continuous mechanically swept slip. It excludes chemical work, depositional extension and unresolved core energy released in topology changes. The shared strain is averaged over one patch volume, without lateral walls. The trajectories have deterministic mobility and a prescribed vacancy reservoir. The driven value 0.08 is the osmotic force per unit edge length in units of μeff b. Absolute climb mobility, supersaturation, front speed and the archive arrest depth have no stellar calibration here. [Caplan and Yaacoub’s self-diffusion measurements](https://arxiv.org/html/2409.07513v1) · [Horowitz and Hughto’s cubic moduli](https://arxiv.org/pdf/0812.2650)
+The cooling length is 100 b. At depths 0.01 b and 41 b the normalized climb mobilities are 0.997902 and 0.000194790. At 40 b the suppression is already 4,173-fold. The default moving window arrests motion at a material depth of 50 b while retaining buried lines as elastic sources. Epitaxial continuation is imposed at the moving interface. Misfit work includes continuous mechanically swept slip. It excludes chemical work, depositional extension and unresolved core energy released in topology changes. The shared strain is averaged over one patch volume, without lateral walls. The trajectories have deterministic mobility and a prescribed vacancy reservoir. The signed osmotic force per unit edge length is in units of μeff b. Absolute climb mobility, supersaturation, front speed and the archive arrest depth have no stellar calibration here. [Caplan and Yaacoub’s self-diffusion measurements](https://arxiv.org/html/2409.07513v1) · [Horowitz and Hughto’s cubic moduli](https://arxiv.org/pdf/0812.2650)
 
-The commands below emit each seed’s measurements as CSV. The fidelity run reports four consecutive 100 b slices. The spacing run resolves a loss/survival transition using the original tip identities. The climb and budding runs report checkpoints through 100 b. Adding the second executable makes Cargo’s binary choice explicit. The existing bulk simulator is selected with `--bin dislocation`.
+The commands below emit each seed’s measurements as CSV. The fidelity run reports four consecutive 100 b slices. The spacing run resolves a loss/survival transition using the original tip identities. The climb and budding modes run to 100 b. The generations mode reports phase boundaries, surface events, individual component widths and trough depths through 240 b.
 
 ```sh
-cargo test --release -j 4
-cargo build --release -j 4 --bin front
+cargo test --release -j 2
+cargo build --release -j 2 --bin front
 target/release/front fidelity
 target/release/front spacing
+target/release/front generations
 target/release/front climb
 target/release/front budding
 target/release/front budding --dt 2.5 --max-motion 0.3
@@ -143,4 +162,4 @@ target/release/front budding --dt 2.5 --max-motion 0.3 --mesh 5
 
 The same refinement flags apply to the fidelity and climb trajectories. [Seed coordinates and measurement routines](src/bin/front.rs)
 
-The release suite passed all 15 tests, including eight front tests covering moving-boundary invariants, clipping and closure, the buried archive, zero-climb constraints, swept contact, cubic patch work and the image field.
+The front tests exercise signed Burgers balance, motion of zipped triple nodes, release of contracted bridges, repulsive parallel and super-Burgers encounters, and sliding under an imposed crossing displacement. They also cover growth, deposition, clipping, pair closure, buried arrest, zero-climb constraints, cubic patch work and the image shear field.
