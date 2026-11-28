@@ -6,8 +6,48 @@ use std::sync::{
 };
 
 fn usage() -> ! {
-    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | product seed scale regime steps | relax [steps] [seed] [scale] [regime] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
+    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | curve survey.csv ... | bound energy min-length | embed from,to,bx,by,bz ... | seeds | transfer seed scale source-regime steps | product seed scale regime steps | relax [steps] [seed] [scale] [regime] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
     std::process::exit(2)
+}
+
+type Witnesses = BTreeMap<(usize, String), (usize, f64)>;
+
+fn record(w: &mut Witnesses, regime: usize, state: &str, weight: usize, energy: f64) {
+    let entry = w
+        .entry((regime, state.to_string()))
+        .or_insert((weight, energy));
+    assert_eq!(entry.0, weight);
+    entry.1 = entry.1.min(energy);
+}
+
+fn print_curve(witnesses: &Witnesses) {
+    println!("budget,regime,frame,cubic,frame_bits,cubic_bits");
+    for e in [0, 100, 200, 400, 800, 1600, 3200] {
+        for r in 0..5 {
+            let mut f = 0;
+            let mut c = 0;
+            for (&(regime, _), &(weight, energy)) in witnesses.iter() {
+                if regime == r && energy <= e as f64 {
+                    c += 1;
+                    f += weight;
+                }
+            }
+            println!(
+                "{e},{r},{f},{c},{:.4},{:.4}",
+                (f as f64).log2(),
+                (c as f64).log2()
+            );
+        }
+    }
+}
+
+const TRIAL_HEADER: &str =
+    "name,L0,regime,frame_weight,outcome,initial_frank,final_frank,max_v,time";
+fn print_trial(t: &dislocation::capacity::Trial, scale: usize, weight: usize) {
+    println!(
+        "{},{scale},{},{weight},{:?},{:.8},{:.8},{:.3e},{:.4}",
+        t.name, t.regime, t.status, t.initial_energy, t.energy, t.speed, t.elapsed
+    );
 }
 
 fn main() {
@@ -27,6 +67,48 @@ fn main() {
                     c.connected_frame, c.connected_cubic, c.pair_frame, c.pair_cubic
                 );
             }
+        }
+        Some("curve") => {
+            if args.len() < 3 {
+                usage();
+            }
+            let all = seeds();
+            let classes: BTreeMap<_, _> = all
+                .iter()
+                .zip(seed_classes(&all))
+                .map(|(s, (i, w))| (s.name.as_str(), (all[i].name.as_str(), w)))
+                .collect();
+            let mut states = Witnesses::new();
+            for path in &args[2..] {
+                let csv = std::fs::read_to_string(path).expect("relax CSV");
+                let mut lines = csv.lines();
+                assert_eq!(
+                    lines.next(),
+                    Some(
+                        "name,L0,regime,frame_weight,outcome,initial_frank,final_frank,max_v,time"
+                    )
+                );
+                for row in lines.take_while(|r| !r.starts_with("budget,")) {
+                    let f: Vec<_> = row.split(',').collect();
+                    assert_eq!(f.len(), 9);
+                    if f[4] == "Arrest" {
+                        let &(name, weight) = classes.get(f[0]).expect("seed class");
+                        assert_eq!(weight, f[3].parse().unwrap());
+                        record(
+                            &mut states,
+                            f[2].parse().unwrap(),
+                            name,
+                            weight,
+                            f[6].parse().unwrap(),
+                        );
+                    }
+                }
+            }
+            println!("regime,class,frame_weight,min_frank");
+            for ((r, id), (w, e)) in &states {
+                println!("{r},{id},{w},{e:.8}");
+            }
+            print_curve(&states);
         }
         Some("bound") => {
             if args.len() != 4 {
@@ -70,7 +152,7 @@ fn main() {
                 cert.positions, cert.normals
             );
         }
-        Some("product") => {
+        Some(cmd @ ("product" | "transfer")) => {
             if args.len() != 6 {
                 usage();
             }
@@ -83,6 +165,30 @@ fn main() {
             let regime = args[4].parse().expect("regime");
             let steps = args[5].parse().expect("step budget");
             let t = trial(seed, scale, regime, steps);
+            if cmd == "transfer" {
+                assert_eq!(
+                    t.status,
+                    Outcome::Arrest,
+                    "source realization must be arrested"
+                );
+                let index = all.iter().position(|s| s.name == seed.name).unwrap();
+                let weight = seed_classes(&all)[index].1;
+                println!("{TRIAL_HEADER}");
+                print_trial(&t, scale, weight);
+                for r in 0..REGIMES.len() {
+                    if r == regime {
+                        continue;
+                    }
+                    let confirmed = dislocation::capacity::relax_realization(
+                        &seed.name,
+                        t.net.clone(),
+                        r,
+                        steps,
+                    );
+                    print_trial(&confirmed, scale, weight);
+                }
+                return;
+            }
             let (first, status, dest) = dislocation::capacity::quench_product(&t, &all, steps);
             println!("seed,initial_outcome,first_product,quench_outcome,final_product,first_frank,max_v,time");
             println!(
@@ -173,9 +279,7 @@ fn main() {
                 }
             }
             if cmd == "relax" {
-                println!(
-                    "name,L0,regime,frame_weight,outcome,initial_frank,final_frank,max_v,time"
-                );
+                println!("{TRIAL_HEADER}");
             } else {
                 println!("source,axis,sign,outcome,target");
             }
@@ -191,15 +295,10 @@ fn main() {
                         let (class, weight) = classes[i];
                         let t = trial(&seeds[i], scale, regime, steps);
                         if cmd == "relax" {
-                            println!(
-                                "{},{scale},{regime},{weight},{:?},{:.8},{:.8},{:.3e},{:.4}",
-                                t.name, t.status, t.initial_energy, t.energy, t.speed, t.elapsed
-                            );
+                            print_trial(&t, scale, weight);
                             if t.status == Outcome::Arrest {
                                 let mut w = witnesses.lock().unwrap();
-                                let state = seeds[class].name.clone();
-                                let entry = w.entry((regime, state)).or_insert((weight, t.energy));
-                                entry.1 = entry.1.min(t.energy);
+                                record(&mut w, regime, &seeds[class].name, weight, t.energy);
                             }
                         } else if t.status == Outcome::Arrest {
                             for axis in 0..6 {
@@ -214,24 +313,7 @@ fn main() {
                 }
             });
             if cmd == "relax" {
-                println!("budget,regime,frame,cubic,frame_bits,cubic_bits");
-                for e in [0, 100, 200, 400, 800, 1600, 3200] {
-                    for r in 0..5 {
-                        let mut f = 0;
-                        let mut c = 0;
-                        for (&(regime, _), &(weight, energy)) in witnesses.lock().unwrap().iter() {
-                            if regime == r && energy <= e as f64 {
-                                c += 1;
-                                f += weight;
-                            }
-                        }
-                        println!(
-                            "{e},{r},{f},{c},{:.4},{:.4}",
-                            (f as f64).log2(),
-                            (c as f64).log2()
-                        );
-                    }
-                }
+                print_curve(&witnesses.into_inner().unwrap());
             }
         }
         _ => usage(),

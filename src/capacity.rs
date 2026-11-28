@@ -1139,19 +1139,30 @@ pub fn trial(seed: &Seed, scale: usize, regime: usize, steps: usize) -> Trial {
     for id in net.active_node_ids() {
         net.node_mut(id).pos = net.node(id).pos * scale as f64;
     }
+    relax_realization(&seed.name, net, regime, steps)
+}
+
+/// Test an existing, dimensioned realization under a new mobility law.
+pub fn relax_realization(
+    name: &str,
+    mut net: DislocationNet,
+    regime: usize,
+    steps: usize,
+) -> Trial {
+    let start = net.time;
     let p = parameters(regime);
     let initial = signature(&net).0;
     let initial_energy = frank(&net);
     net.remesh(&p);
     let (status, speed) = relax(&mut net, &p, Some(&initial), steps);
     Trial {
-        name: seed.name.clone(),
+        name: name.to_string(),
         regime,
         status,
         energy: frank(&net),
         initial_energy,
         speed,
-        elapsed: net.time,
+        elapsed: net.time - start,
         net,
     }
 }
