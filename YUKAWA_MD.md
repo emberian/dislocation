@@ -123,7 +123,8 @@ sites over successive frames.
 
 For a binary encounter the two input planes are $(1\bar10)$ and $(101)$.
 The tracker requires a connected $[100]$ segment with both
-$a_0[111]/2$ and $a_0[1\bar1\bar1]/2$ arms at each end. A shear scan applies
+$a_0[111]/2$ and $a_0[1\bar1\bar1]/2$ arms at each end and an end-to-end span of at least $2b$. Shorter
+candidates remain in the raw circuit measurements. A shear scan applies
 displacement along $[100]$ with normal $[011]$ and records the resolved stress
 on all three systems. A disappearing parent loop and a verified junction
 unzipping under load are distinct observables. An unresolved initial junction

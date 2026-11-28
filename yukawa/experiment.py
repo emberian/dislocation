@@ -62,6 +62,10 @@ def save_observations(log, kind, reference, path="observations.jsonl"):
     return out
 
 
+def resolved_junction(j):
+    return j["nodes_with_both_parents"]==2 and j["end_to_end_b"]>=2
+
+
 def line_motion(before, after, kind, lengths):
     """Pair long 111 components on a transverse torus, in units of b."""
     line = 0 if kind=="screw" else 2
@@ -158,10 +162,12 @@ def main():
     relaxed=save_observations(run_lmp("relax","\n".join(cmds)),kind,ref)[-1]
     if kind not in ("edge","screw","junction"):
         return
+    if relaxed["unbalanced_nodes"]:
+        raise RuntimeError("Periodic Burgers flux failed to close")
     if relaxed["max_force_component"]>2e-6:
         print("Zero-load force tolerance unresolved",flush=True)
         return
-    if kind=="junction" and not any(j["nodes_with_both_parents"]>=2 for j in relaxed["junctions"]):
+    if kind=="junction" and not any(resolved_junction(j) for j in relaxed["junctions"]):
         print("No two-ended [100] junction after relaxation",flush=True)
         return
     if kind in ("edge","screw") and line_motion(relaxed,relaxed,kind,lengths)["status"]!="four lines":
@@ -178,13 +184,15 @@ def main():
         cmd=[deck,shear_command(kind,args.strain_step,lengths),"run 0",snapshot(name+"-affine"),
              minimize(args.iterations),snapshot(name),f"write_data {name}.data nocoeff"]
         obs=save_observations(run_lmp(name,"\n".join(cmd)),kind,ref)
+        if obs[1]["unbalanced_nodes"]:
+            raise RuntimeError("Periodic Burgers flux failed to close")
         res=dict(strain=i*args.strain_step,trial_stress=obs[0]["stress"],
                  relaxed_stress=obs[1]["stress"],max_force_component=obs[1]["max_force_component"])
         if kind=="junction":
-            res["two_ended"]=any(j["nodes_with_both_parents"]>=2 for j in obs[1]["junctions"])
-            intact=[j for j in obs[1]["junctions"] if j["nodes_with_both_parents"]>=2]
+            res["two_ended"]=any(resolved_junction(j) for j in obs[1]["junctions"])
+            intact=[j for j in obs[1]["junctions"] if resolved_junction(j)]
             if intact:
-                initial=max((j for j in relaxed["junctions"] if j["nodes_with_both_parents"]>=2),
+                initial=max((j for j in relaxed["junctions"] if resolved_junction(j)),
                             key=lambda j:j["length_b"])
                 current=max(intact,key=lambda j:j["length_b"])
                 move=np.array(current["center_b"])-initial["center_b"]

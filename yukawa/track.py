@@ -172,7 +172,15 @@ def measure(path, reference, kind):
     junctions=[]
     for chain in components(families[(2,0,0)]) if families[(2,0,0)] else []:
         nodes={x for link in chain for x in link[:2]}
-        junctions.append(dict(nodes_with_both_parents=len(nodes & endpoints),
+        ends=nodes & endpoints
+        points={node:pos for link in chain for node,pos in zip(link[:2],link[3:5])}
+        span=0.
+        if len(ends)==2:
+            first,second=sorted(ends)
+            dr=points[second]-points[first]
+            dr-=lengths*np.rint(dr/lengths)
+            span=float(np.linalg.norm(dr)/B)
+        junctions.append(dict(nodes_with_both_parents=len(ends),end_to_end_b=span,
                               **describe(chain,lengths)[0]))
     # Assignment to ALL ideal sites, including the vacancy platelet. Estimate
     # the lattice origin from principal reciprocal-lattice phases to avoid a
