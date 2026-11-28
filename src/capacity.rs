@@ -1101,7 +1101,7 @@ pub struct Trial {
     pub net: DislocationNet,
 }
 
-pub fn trial(seed: &Seed, scale: usize, regime: usize, weight: usize, steps: usize) -> Trial {
+pub fn trial(seed: &Seed, scale: usize, regime: usize, steps: usize) -> Trial {
     let mut net = seed.net.clone();
     for id in net.active_node_ids() {
         net.node_mut(id).pos = net.node(id).pos * scale as f64;
