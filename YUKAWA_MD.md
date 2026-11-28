@@ -13,18 +13,34 @@ here use $n Z^2e^2/a_i$ as the unit. [Horowitz & Hughto, Tables I–II and Fig. 
 The cell has ten conventional BCC periods per side. The imposed deformation has
 $x$ and $y$ scale factors $e^{s}$ and $e^{-s}$ and an $xy$ tilt of $sL$. At
 $s=\pm10^{-5}$, the differences in the pressure tensor give
-$b_{11}=-\Delta(P_{xx}-P_{yy})/(8s_0)$ and
-$c_{44}=-\Delta P_{xy}/(2s_0)$, where $s_0=10^{-5}$ and $\Delta$ is the
+$b_{11}/n=-\Delta(P_{xx}-P_{yy})/(8s_0n)$ and
+$c_{44}/n=-\Delta P_{xy}/(2s_0n)$, where $s_0=10^{-5}$ and $\Delta$ is the
 positive-strain result minus the negative-strain result. Cubic symmetry
 decouples the normal and shear strains to first order. The definitions used
 throughout are $b_{11}=(c_{11}-c_{12})/2$ and
 $\mu_{\rm eff}=(2b_{11}+3c_{44})/5$.
 
 At the same $18\lambda_e$ cutoff, the carbon run gives $b_{11}=0.023591$,
-$c_{44}=0.178107$, $A=7.54994$ and $\mu_{\rm eff}=0.116300$. Both rows
-used LAMMPS release 22 July 2025, update 4, with one rank and six OpenMP
-threads. They are independent of the screened mesh implementation.
+$c_{44}=0.178107$, $A=7.54994$ and $\mu_{\rm eff}=0.116300$. The direct series used LAMMPS release 22 July 2025, update 4, with one
+rank. The $18\lambda_e$ rows used six OpenMP threads and the shorter
+cutoffs used three. Positive and negative strains gave the following slopes.
 [Direct LAMMPS measurements](yukawa/release_elastic.csv)
+
+| Screening | Cutoff | $b_{11}$ | $c_{44}$ | $A$ |
+|---|---|---:|---:|---:|
+| $Z=29.4$ | $5.95a_0$ | −0.094568 | 0.059217 | unstable |
+| $Z=29.4$ | $10\lambda_e$ | 0.006612 | 0.154024 | 23.30 |
+| $Z=29.4$ | $13.9\lambda_e$ | 0.021371 | 0.169077 | 7.911 |
+| $Z=29.4$ | $18\lambda_e$ | 0.022186 | 0.169884 | 7.657 |
+| Carbon | $5.95a_0$ | −1.267427 | −1.065826 | unstable |
+| Carbon | $10\lambda_e$ | −0.019777 | 0.133929 | unstable |
+| Carbon | $13.9\lambda_e$ | 0.021339 | 0.175847 | 8.241 |
+| Carbon | $18\lambda_e$ | 0.023591 | 0.178107 | 7.550 |
+
+A sharp cutoff at ten screening lengths changes the sign of carbon's
+tetragonal shear curvature. Even $13.9\lambda_e$ underestimates it by
+9.5% relative to $18\lambda_e$. Using either of these shorter carbon
+cutoffs for glide would confound lattice friction with the cutoff error.
 
 ## Units and force calculation
 
@@ -48,7 +64,7 @@ parameter $g_E$, the short-range potential is the sum of
 $e^{\pm\kappa r}\mathrm{erfc}(g_Er\pm\kappa/(2g_E))/(2r)$ over the two signs.
 The reciprocal kernel is $4\pi\exp[-(q^2+\kappa^2)/(4g_E^2)]/(q^2+\kappa^2)$.
 The generated LAMMPS style includes its finite zero mode, self term, and
-screened virial. The real-space table uses the analytic force, $g_E=0.48$ and
+screened virial. The pressure is the ionic pair pressure at fixed screening. The real-space table uses cubic splines for the analytic force, $g_E=0.48$ and
 $r_c=8.4a_i$. The calibration also compares the accelerated forces, energy per
 ion and all six virial components with direct summation on the same distorted
 and sheared crystal. A longitudinal BCC displacement at $q=2\pi/(10a_0)$
@@ -63,8 +79,10 @@ directory. The commands below assume Python with NumPy and SciPy and a shell
 already running under the applicable resource limits.
 
 ```sh
-git clone https://github.com/lammps/lammps.git lammps
-git -C lammps checkout 30020142e47377840fdf72d83053f1c01926c12f
+git init lammps
+git -C lammps fetch --depth 1 https://github.com/lammps/lammps.git \
+  30020142e47377840fdf72d83053f1c01926c12f
+git -C lammps checkout --detach FETCH_HEAD
 python "$SCRIPTS/screened_mesh.py" lammps
 cmake -S lammps/cmake -B lammps/build -D BUILD_MPI=off -D PKG_OPENMP=on \
   -D PKG_KSPACE=on -D PKG_MANYBODY=off -D FFT=KISS -D CMAKE_BUILD_TYPE=Release
@@ -107,7 +125,8 @@ A shear loop cuts a disk on $(10\bar1)$ with $\mathbf b=a_0[111]/2$. The
 vacancy prismatic seed removes sites from a disk of thickness $b$ normal to
 $[111]$, then closes the gap. Under biaxial misfit the in-plane stretches are
 $1+\eta$ and the third stretch keeps volume fixed. Finite-temperature runs
-start from the inserted defect, equilibrate with Langevin dynamics, then
+quote the nominal host density for $a_i$ and $\Gamma$ even when the vacancy
+disk changes the site occupancy. They start from the inserted defect, equilibrate with Langevin dynamics, then
 evolve at fixed energy. The final quench checks which features survive thermal
 noise.
 

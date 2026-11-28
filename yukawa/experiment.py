@@ -4,6 +4,7 @@ import csv
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -142,7 +143,9 @@ def main():
         base+=f"change_box all x scale {factor} y scale {factor} z scale {1/factor**2} remap units box\n"
     base+="run 0\n"
     Path("protocol.json").write_text(json.dumps(dict(vars(args),calibration="elastic.csv",
-        gamma_m=gamma_m(CARBON),mu_eff=float(mod["mu_eff"])),indent=2)+"\n")
+        gamma_m=gamma_m(CARBON),mu_eff=float(mod["mu_eff"]),
+        engine=os.environ.get("YUKAWA_ENGINE","source build"),
+        omp_threads=int(os.environ.get("YUKAWA_THREADS",6))),indent=2)+"\n")
     if args.ensemble=="thermal":
         temp=1/(args.ratio*gamma_m(CARBON))
         # Use the freshly inserted defect, since a zero-T minimum can already
@@ -158,7 +161,9 @@ def main():
         cmds.extend(["unfix motion",minimize(args.iterations),snapshot("quenched")])
         save_observations(run_lmp("trajectory","\n".join(cmds)),kind,ref)
         return
-    cmds=[base,snapshot("seeded"),minimize(args.iterations),snapshot("relaxed"),"write_data relaxed.data nocoeff"]
+    cmds=[base,snapshot("seeded"),f"dump path all custom 100 relax-*.dump {DUMP}",
+          "dump_modify path sort id format float %.14g",minimize(args.iterations),"undump path",
+          snapshot("relaxed"),"write_data relaxed.data nocoeff"]
     relaxed=save_observations(run_lmp("relax","\n".join(cmds)),kind,ref)[-1]
     if kind not in ("edge","screw","junction"):
         return

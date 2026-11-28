@@ -70,7 +70,7 @@ write_dump all custom forces.""" + label + ".dump id fx fy fz modify sort id for
         raise RuntimeError(result)
 
 
-def longitudinal_mode(kappa):
+def longitudinal_mode(kappa, direct=False):
     """Compare an actual NVE oscillation with the infinite BCC harmonic sum."""
     length=10*A0
     q=2*math.pi/length
@@ -90,7 +90,12 @@ def longitudinal_mode(kappa):
             vpp=((kappa+1/r)**2+1/r**2)*v
             hessian=(vpp-vp/r)*(x/r)**2+vp/r
             omega2+=np.sum(hessian)*(1-math.cos(q*x))
-    deck="\n".join([start(),perfect(10),potential(kappa,[length]*3),"run 0"])
+    # A longitudinal [100] mode is exactly uniform in the two transverse
+    # directions. Use two periods there for the expensive direct control.
+    transverse_cells=2 if direct else 10
+    cells=(10,transverse_cells,transverse_cells)
+    cut=18/kappa if direct else None
+    deck="\n".join([start(),perfect(cells),neighbors(cut),potential(kappa,A0*np.array(cells),cut),"run 0"])
     def dump(tag):
         return f"write_dump all custom wave-{tag}.dump id x fx modify sort id format float %.15g"
     run_lmp("phonon",deck+"\n"+"\n".join([dump("ideal"),
@@ -106,7 +111,8 @@ def longitudinal_mode(kappa):
     projected=-np.dot(wave,moved[:,2])/amplitude(moved)
     angle=math.acos(amplitude(final)/amplitude(moved))/8
     dynamic=2*math.sin(angle/2)/.08
-    result=dict(q_ai=q,analytic_omega_over_wp=float(math.sqrt(omega2/3)),
+    result=dict(q_ai=q,atoms=2*math.prod(cells),method="direct" if direct else "mesh",
+                analytic_omega_over_wp=float(math.sqrt(omega2/3)),
                 projected_force_omega_over_wp=float(math.sqrt(projected/3)),
                 nve_omega_over_wp=dynamic/math.sqrt(3),nve_steps=8,dt=.08)
     Path("phonon.json").write_text(json.dumps(result,indent=2)+"\n")
@@ -115,6 +121,15 @@ def longitudinal_mode(kappa):
 
 
 if __name__ == "__main__":
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--direct-only",action="store_true",help="run native Yukawa controls on a stock release")
+    parser.add_argument("--reuse-direct",type=Path,help="reuse recorded native elastic rows from this binary")
+    args=parser.parse_args()
+    prior={}
+    if args.reuse_direct:
+        with args.reuse_direct.open() as source:
+            prior={r["case"]:r for r in csv.DictReader(source) if r["cutoff_lambda"]}
     with open("elastic.csv", "w") as output:
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow(["case","kappa_ai","cutoff_lambda","strain","b11","c44","A","mu_eff"])
@@ -122,17 +137,28 @@ if __name__ == "__main__":
             cases = [("5.95a0",5.95*A0), ("10lambda",10/k), ("13.9lambda",13.9/k),
                      ("18lambda",18/k), ("mesh",None)]
             for suffix,cut in cases:
-                row = elastic(name+"-"+suffix,k,cut)
+                if suffix=="mesh" and args.direct_only:
+                    continue
+                label=name+"-"+suffix
+                if label in prior:
+                    r=prior[label]
+                    assert float(r["kappa_ai"])==k and abs(float(r["cutoff_lambda"])-cut*k)<1e-9
+                    row=[label]+[float(r[field]) for field in ("kappa_ai","cutoff_lambda","strain","b11","c44","A","mu_eff")]
+                else:
+                    row = elastic(label,k,cut)
                 writer.writerow(row)
                 output.flush()
                 print(row,flush=True)
                 if suffix == "18lambda":
                     reference = np.array(row[4:6])
                 if suffix == "mesh":
-                    if np.max(abs(np.array(row[4:6])/reference-1)) > .025:
+                    if np.max(abs(np.array(row[4:6])/reference-1)) > .0065:
                         raise RuntimeError("Mesh and long-cutoff direct elasticity disagree")
                     if name == "hh" and np.max(abs(reference/[.0220,.1699]-1))>.04:
                         raise RuntimeError("Reference moduli outside literature tolerance")
+    if args.direct_only:
+        longitudinal_mode(CARBON,direct=True)
+        raise SystemExit(0)
     force_check(CARBON)
     longitudinal_mode(CARBON)
     Path("calibrated.ok").write_text("Elastic and displaced-crystal checks passed.\n")

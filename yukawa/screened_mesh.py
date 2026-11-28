@@ -10,7 +10,10 @@ from pathlib import Path
 REVISION = "30020142e47377840fdf72d83053f1c01926c12f"
 
 
-def install(root):
+RELEASE_REVISION = "611ca3b7f8525ba802373b04f9e3d632d515f7e3"
+
+
+def install(root, plugin=False):
     src = root / "src/KSPACE"
     original = (src / "pppm.cpp").read_text()
     header = """#ifdef KSPACE_CLASS
@@ -101,6 +104,26 @@ void PPPMYukawa::compute(int eflag, int vflag) {
     # Use exactly the same small-alias criterion as upstream.
     constant = next(line for line in original.splitlines() if "constexpr double EPS_HOC" in line)
     code = code.replace("using namespace MathSpecial;", "using namespace MathSpecial;\n"+constant)
+    if "virtual void compute_gf_ik_triclinic()" not in (src/"pppm.h").read_text():
+        header=header.replace("void compute_gf_ik_triclinic() override;", "void compute_gf_ik_triclinic();")
+        code=code.replace("  PPPM::setup();","  PPPM::setup();\n  if (triclinic) compute_gf_ik_triclinic();")
+    if plugin:
+        code += r'''
+#include "lammpsplugin.h"
+#include "version.h"
+static KSpace *make_screened_solver(LAMMPS *lmp) { return new PPPMYukawa(lmp); }
+extern "C" void lammpsplugin_init(void *lmp, void *handle, void *regfunc) {
+  lammpsplugin_t p{};
+  p.version=LAMMPS_VERSION;
+  p.style="kspace";
+  p.name="pppm/yukawa";
+  p.info="Periodic screened Ewald ik kernel";
+  p.author="dislocation contributors";
+  p.creator.v1=(lammpsplugin_factory1 *) &make_screened_solver;
+  p.handle=handle;
+  ((lammpsplugin_regfunc) regfunc)(&p,lmp);
+}
+'''
     (src / "pppm_yukawa.h").write_text(header)
     (src / "pppm_yukawa.cpp").write_text(code + "\n")
 
@@ -109,8 +132,10 @@ if __name__ == "__main__":
     import subprocess
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkout", type=Path)
-    root = parser.parse_args().checkout
+    parser.add_argument("--plugin", action="store_true", help="include the loadable LAMMPS plugin entry point")
+    args=parser.parse_args()
+    root = args.checkout
     rev = subprocess.check_output(["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
-    if rev != REVISION:
-        parser.error(f"use LAMMPS commit {REVISION}")
-    install(root)
+    if rev not in (REVISION, RELEASE_REVISION):
+        parser.error(f"use LAMMPS commit {REVISION} or {RELEASE_REVISION}")
+    install(root, args.plugin)

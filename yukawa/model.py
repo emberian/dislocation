@@ -53,7 +53,7 @@ pair_modify shift yes"""
                 return m
             m += 1
     mesh = " ".join(str(smooth_size(length)) for length in lengths)
-    return f"""pair_style table/omp linear {points} pppm
+    return f"""pair_style table/omp spline {points} pppm
 pair_coeff * * {table} REAL
 kspace_style pppm/yukawa 1e-6 {kappa:.15g}
 kspace_modify gewald {ALPHA} mesh {mesh} order 6 diff ik"""
@@ -75,17 +75,21 @@ def run_lmp(name, commands):
 
 
 def start():
-    return """units lj
+    threads=int(os.environ.get("YUKAWA_THREADS",6))
+    if not 1<=threads<=6:
+        raise ValueError("Choose one to six OpenMP threads")
+    return f"""units lj
 atom_style charge
 boundary p p p
-package omp 6
+package omp {threads}
 neighbor 0.35 bin
 neigh_modify every 1 delay 0 check yes"""
 
 
 def perfect(cells):
+    x,y,z=(cells,)*3 if isinstance(cells,int) else cells
     return f"""lattice bcc {N_ION:.16g}
-region cell block 0 {cells} 0 {cells} 0 {cells} units lattice
+region cell block 0 {x} 0 {y} 0 {z} units lattice
 create_box 1 cell
 create_atoms 1 box
 mass 1 1

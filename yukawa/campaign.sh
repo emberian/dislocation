@@ -5,10 +5,15 @@ scripts=$(cd -- "$(dirname -- "$0")" && pwd)
 runs=$PWD
 python_bin=${PYTHON_BIN:-python3}
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=6 OMP_WAIT_POLICY=PASSIVE
-test -f calibration/calibrated.ok
-run_case() {
+calibration=${YUKAWA_CALIBRATION:-$runs/calibration}
+test -f "$calibration/calibrated.ok"
+run_case() (
     local name=$1
     shift
+    if [[ -n ${YUKAWA_CASE_LOCK:-} ]]; then
+        exec 9>"$YUKAWA_CASE_LOCK"
+        flock 9
+    fi
     if [[ -f "$name/finished" ]]; then return; fi
     if [[ -e "$name" ]]; then
         echo "Inspect incomplete case $name before resuming this campaign." >&2
@@ -16,8 +21,8 @@ run_case() {
     fi
     mkdir "$name"
     (cd "$name" && "$python_bin" "$scripts/experiment.py" "$@" \
-        --calibration "$runs/calibration" >experiment.log 2>&1 && touch finished)
-}
+        --calibration "$calibration" >experiment.log 2>&1 && touch finished)
+)
 
 run_case crossed-loops junction --junction loops
 run_case crossed-lines junction --junction lines
