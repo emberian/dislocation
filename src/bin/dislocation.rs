@@ -199,10 +199,18 @@ fn cmd_probe() {
     let b_hat = b.to_cartesian().normalized().unwrap();
 
     println!("=== 1. Probing Rung 0: Rank-3 0D-locked `[2,0,0]` Frank-Read source (`tetralock`, L=160b) ===");
-    for &tau in &[0.004, 0.008, 0.012, 0.016] {
+    for &(tau, junction_threshold) in &[
+        (0.004, 0.050),
+        (0.008, 0.050),
+        (0.012, 0.050),
+        (0.016, 0.000),
+        (0.016, 0.010),
+        (0.016, 0.025),
+        (0.016, 0.050),
+    ] {
         let mut p = SimParams::default();
         p.enable_cross_slip = false;
-        p.peierls_junction_100 = 0.05;
+        p.peierls_junction_100 = junction_threshold;
         let mut net = build_tetralock_source(Vec3::ZERO, 160.0);
         let stages = [
             StressStage {
@@ -220,14 +228,37 @@ fn cmd_probe() {
         let pats = extract_patterns(&net, 180.0);
         let active = pats.iter().filter(|x| !x.is_passive_radiation).count();
         let passive = pats.iter().filter(|x| x.is_passive_radiation).count();
+        let posts: Vec<_> = net
+            .segments()
+            .into_iter()
+            .filter(|s| s.b.is_junction_100())
+            .collect();
+        let half = 160.0 / (2.0 * 3.0_f64.sqrt());
+        let max_post_offset = posts
+            .iter()
+            .flat_map(|s| [s.u, s.v])
+            .map(|i| {
+                let x = net.node(i).pos;
+                [-half, half]
+                    .into_iter()
+                    .map(|h| (x.x() - h).hypot(x.y() - h))
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        let passive_b: Vec<_> = pats
+            .iter()
+            .filter(|x| x.is_passive_radiation)
+            .map(|x| x.branches[0].b.0)
+            .collect();
         println!(
-            "tetralock L=160b, tau = {:.4} mu -> ok = {:?}, segs = {:3}, total_len = {:8.1} b, active_sources = {}, detached_passive_loops = {}",
+            "tetralock L=160b, tau = {:.4} mu, junction_threshold = {:.3} mu -> ok = {:?}, segs = {:3}, total_len = {:8.1} b, active_sources = {}, detached_passive_loops = {}, b = {:?}, post_segs = {}, max_post_offset = {:.2} b, t = {:.2}, status = {:?}",
             tau,
+            junction_threshold,
             res.is_ok(),
             net.segments().len(),
             net.total_line_length(),
             active,
-            passive
+            passive, passive_b, posts.len(), max_post_offset, net.time, res
         );
     }
 
@@ -267,7 +298,7 @@ fn cmd_probe() {
     }
 
     println!("\n=== 3. Probing Hopf-link `<100>` theta-fusion vs cutting barrier (Schneider 1977 Fig. 2) ===");
-    for &tau in &[0.004, 0.008, 0.012, 0.016, 0.024] {
+    for &tau in &[0.0, 0.004, 0.008, 0.012, 0.016, 0.024] {
         let mut p = SimParams::default();
         p.enable_cross_slip = false;
         let mut net = build_hopf_linked_loops(60.0);
@@ -277,7 +308,7 @@ fn cmd_probe() {
             duration: 6_000.0,
             cross_slip_on: false,
         }];
-        let _ = run_stages(&mut net, &stages, &p, 5.0, 800);
+        run_stages(&mut net, &stages, &p, 5.0, 800).expect("Hopf probe must reach 6000 t0");
         let pats = extract_patterns(&net, 20.0);
         let max_lk = pats
             .iter()
@@ -461,9 +492,10 @@ fn cmd_search(threads: usize) {
         let fam_pass = fam_all.iter().filter(|o| o.passive_loops >= 1).count();
         let fam_hit = fam_all.iter().filter(|o| o.matched_copies >= 2).count();
         println!(
-            "  Family {:28?} -> n={:2}, emitted_passive_loops={:2}, >=2_active_complexes={:2}, >=2_matched={:2}",
+            "  Family {:28?} -> n={:2}, aborted={}, final_with_passive_loops={:2}, >=2_active_complexes={:2}, >=2_matched={:2}",
             fam,
             fam_all.len(),
+            fam_all.iter().filter(|o| !o.invariant_ok).count(),
             fam_pass,
             fam_act2,
             fam_hit
