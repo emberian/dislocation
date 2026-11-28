@@ -13,7 +13,8 @@ use crate::vec3::{Mat3, Vec3};
 /// where `(1, -1, 0)` (`b_main = [1,1,1]`), `(1, 0, 1)` (`b_lock = [1,-1,-1]`), and `(0, 1, 0)` (`b_junc = [2,0,0]`)
 /// meet with `det([1,-1,0; 1,0,1; 0,1,0]) = -1 != 0`.
 /// Consequently `l_a`, `l_b`, `r_a`, `r_b` have exact 0D nullspace (`vel == 0`) by pure conservative glide geometry,
-/// with wide (`1.15 * span_l`) back-closure loops and zero artificial fixed-node flags.
+/// while all three assigned planes persist. The mobility law separately applies a
+/// configurable transverse Peierls lock on the interior of each `<100>` post.
 pub fn build_tetralock_source(center: Vec3, span_l: f64) -> DislocationNet {
     let b_main = Burgers::B111_PPP; // [1, 1, 1]
     let b_lock = Burgers::new(1, -1, -1); // [1, -1, -1]
@@ -367,7 +368,7 @@ pub struct CycleOutcome {
     /// Number of matched copies when the farthest daughter is evolved in isolation from `T` to `2T`.
     pub gen2_isolated_matches: usize,
     /// Number of matched copies when the ENTIRE unedited crystal `G(T)` is evolved from `T` to `2T`
-    /// (testing mutual elastic interference and the `2a, a+d, d+a, 2d` translational collision obstruction!).
+    /// (testing mutual elastic interference and the `2a, a+d, d+a, 2d` translational coincidence).
     pub gen2_full_crystal_matches: usize,
     pub invariant_ok: bool,
 }
@@ -807,7 +808,8 @@ mod tests {
     fn all_seed_constructors_satisfy_invariants_and_tetralock_pins_in_0d() {
         let mut tetra = build_tetralock_source(Vec3::ZERO, 160.0);
         tetra.check_invariants().unwrap();
-        let params = SimParams::default();
+        // Isolate the rank-three plane constraint from transverse junction friction.
+        let params = SimParams { peierls_junction_100: 0.0, ..SimParams::default() };
         let sig = Mat3([
             [0.011, -0.009, 0.007],
             [-0.009, -0.004, 0.012],

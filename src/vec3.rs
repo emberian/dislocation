@@ -382,6 +382,34 @@ pub fn segment_closest_points(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f
     (s, t, diff.norm())
 }
 
+/// Does a line pierce the closed triangle swept out when one end of a
+/// straight arm moves and the other stays fixed?
+pub fn segment_pierces_triangle(p: Vec3, q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let Some(n) = (b - a).cross(c - a).normalized() else {
+        return false;
+    };
+    let h0 = (p - a).dot(n);
+    let h1 = (q - a).dot(n);
+    let tol = 1e-10;
+    if h0.min(h1) > tol || h0.max(h1) < -tol {
+        return false;
+    }
+    let edges = [(a, b), (b, c), (c, a)];
+    let inside = |x: Vec3| {
+        edges
+            .iter()
+            .all(|&(u, v)| (v - u).cross(x - u).dot(n) >= -tol * (v - u).norm())
+    };
+    if (h0 - h1).abs() <= tol {
+        return inside(p)
+            || inside(q)
+            || edges
+                .iter()
+                .any(|&(u, v)| segment_closest_points(p, q, u, v).2 <= tol);
+    }
+    inside(p + (q - p) * (h0 / (h0 - h1)).clamp(0.0, 1.0))
+}
+
 /// Projects `x0` onto the closest point satisfying `n_k · (x - p_k) = 0` for all constraints,
 /// returning `None` if the planes are inconsistent (e.g. distinct parallel planes) or require moving
 /// farther than `max_disp` from `x0`.

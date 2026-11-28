@@ -9,7 +9,7 @@ use crate::elasticity::{
     segment_stress_nonsingular, ElasticParams,
 };
 use crate::vec3::{
-    nullspace_projector, project_point_onto_planes_checked, segment_closest_points, Mat3, Vec3,
+    nullspace_projector, project_point_onto_planes_checked, segment_closest_points, segment_pierces_triangle, Mat3, Vec3,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +103,20 @@ pub struct SegmentRecord {
     pub v: usize,
     pub b: Burgers,
     pub plane: SlipPlane,
+}
+
+fn distinct_glissile(a: Burgers, b: Burgers) -> bool {
+    a.is_glissile_111() && b.is_glissile_111() && a != b && a != b.neg()
+}
+
+fn snap_endpoint(t: f64, length: f64, segment: SegmentRecord, radius: f64) -> Option<usize> {
+    if t * length <= 0.6 * radius {
+        Some(segment.u)
+    } else if (1.0 - t) * length <= 0.6 * radius {
+        Some(segment.v)
+    } else {
+        None
+    }
 }
 
 impl DislocationNet {
@@ -660,7 +674,9 @@ impl DislocationNet {
                     };
                     if !self.merge_creates_super_burgers(target, id) {
                         let keep_pos = self.node(target).pos;
-                        self.merge_nodes(target, id, keep_pos);
+                        if !self.move_blocked(id, keep_pos, &self.segments()) {
+                            self.merge_nodes(target, id, keep_pos);
+                        }
                     }
                 }
             }
@@ -674,6 +690,128 @@ impl DislocationNet {
             .iter()
             .filter_map(|a| a.plane.unit_normal().map(|nu| (nu, p)))
             .collect()
+    }
+
+    /// Nucleate a resolved binary junction only over a common length of
+    /// both capture tubes. A single point capture discards strand order.
+    fn try_zip_segments(
+        &mut self,
+        a: SegmentRecord,
+        b: SegmentRecord,
+        u: f64,
+        v: f64,
+        sigma: Mat3,
+        params: &SimParams,
+    ) -> bool {
+        let (Some(na), Some(nb)) = (a.plane.unit_normal(), b.plane.unit_normal()) else {
+            return false;
+        };
+        let Some(axis) = na.cross(nb).normalized() else {
+            return false;
+        };
+        let (p, q) = (self.node(a.u).pos, self.node(a.v).pos);
+        let (r, s) = (self.node(b.u).pos, self.node(b.v).pos);
+        let pa = p + (q - p) * u;
+        let pb = r + (s - r) * v;
+        let Some(mid) =
+            project_point_onto_planes_checked((pa + pb) * 0.5, &[(na, pa), (nb, pb)], params.r_ann)
+        else {
+            return false;
+        };
+        let half = params.r_ann;
+        // For parallel parents the closest-point routine may choose any point
+        // on the overlap, including an endpoint. Center the embryo on that overlap.
+        let mid = if (q - p).cross(axis).norm() < 1e-8 * (q - p).norm()
+            && (s - r).cross(axis).norm() < 1e-8 * (s - r).norm()
+        {
+            let z = |x: Vec3| (x - mid).dot(axis);
+            let low = z(p).min(z(q)).max(z(r).min(z(s)));
+            let high = z(p).max(z(q)).min(z(r).max(z(s)));
+            mid + axis * (0.5 * (low + high))
+        } else {
+            mid
+        };
+        let (lo, hi) = (mid - axis * half, mid + axis * half);
+        let order = |seg: SegmentRecord, x: Vec3, y: Vec3| {
+            let chord = y - x;
+            let fraction = |pt: Vec3| (pt - x).dot(chord) / chord.norm_sq();
+            let (t0, t1) = (fraction(lo), fraction(hi));
+            if !(0.0..1.0).contains(&t0)
+                || !(0.0..1.0).contains(&t1)
+                || (x + chord * t0 - lo).norm() > params.r_ann
+                || (x + chord * t1 - hi).norm() > params.r_ann
+            {
+                return None;
+            }
+            Some(if t0 < t1 {
+                (seg.u, seg.v, seg.b)
+            } else {
+                (seg.v, seg.u, seg.b.neg())
+            })
+        };
+        let (Some((a0, a1, ba)), Some((b0, b1, bb))) = (order(a, p, q), order(b, r, s)) else {
+            return false;
+        };
+        let bj = ba.add(bb);
+        if !bj.is_junction_100() {
+            return false;
+        }
+        let mut trial = self.clone();
+        for seg in [a, b] {
+            trial.node_mut(seg.u).arms.retain(|arm| arm.to != seg.v);
+            trial.node_mut(seg.v).arms.retain(|arm| arm.to != seg.u);
+        }
+        let i = trial.alloc_node(lo);
+        let j = trial.alloc_node(hi);
+        trial.connect(a0, i, ba, a.plane);
+        trial.connect(j, a1, ba, a.plane);
+        trial.connect(b0, i, bb, b.plane);
+        trial.connect(j, b1, bb, b.plane);
+        trial.connect(i, j, bj, SlipPlane::from_burgers_and_chord(bj, hi - lo));
+        trial.compute_subset_forces_and_velocities(&[i, j], sigma, params);
+        if (trial.node(j).vel - trial.node(i).vel).dot(axis) <= 0.0 {
+            return false;
+        }
+        *self = trial;
+        true
+    }
+
+    /// A seemingly local same-line merge can sweep a triangle across an
+    /// unrelated strand, particularly when coarsening a threaded small loop.
+    /// Check the actual swept arms before changing any edges.
+    fn sweep_blocked(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        root: Option<usize>,
+        tip: usize,
+        burgers: Burgers,
+        lines: &[SegmentRecord],
+    ) -> bool {
+        if (from - to).norm_sq() < 1e-24 {
+            return false;
+        }
+        lines.iter().any(|s| {
+            distinct_glissile(s.b, burgers)
+                && s.u != tip
+                && s.v != tip
+                && Some(s.u) != root
+                && Some(s.v) != root
+                && segment_pierces_triangle(
+                    self.node(s.u).pos,
+                    self.node(s.v).pos,
+                    from,
+                    to,
+                    self.node(tip).pos,
+                )
+        })
+    }
+
+    fn move_blocked(&self, node: usize, pos: Vec3, lines: &[SegmentRecord]) -> bool {
+        let n = self.node(node);
+        n.arms
+            .iter()
+            .any(|a| self.sweep_blocked(n.pos, pos, Some(node), a.to, a.b, lines))
     }
 
     /// Spatial-hash collision detection (`d_min <= r_ann`) with strict glide-plane intersection verification
@@ -738,7 +876,7 @@ impl DislocationNet {
                         let qb = self.node(sb.v).pos;
                         let (ua, ub, dist) = segment_closest_points(pa, qa, pb, qb);
                         if dist <= params.r_ann
-                            && best_hit.map_or(true, |h| dist < h.4)
+                            && best_hit.map_or(true, |h| (dist, a, b) < (h.4, h.0, h.1))
                         {
                             best_hit = Some((a, b, ua, ub, dist));
                         }
@@ -783,6 +921,8 @@ impl DislocationNet {
                                 ) {
                                     if (x_coll - p1).norm() <= 1.6 * params.r_ann
                                         && (x_coll - p2).norm() <= 1.6 * params.r_ann
+                                        && !self.move_blocked(n1, x_coll, &segs)
+                                        && !self.move_blocked(n2, x_coll, &segs)
                                         && !self.merge_creates_super_burgers(n1, n2)
                                     {
                                         self.merge_nodes(n1, n2, x_coll);
@@ -810,22 +950,26 @@ impl DislocationNet {
             let la = (qa - pa).norm();
             let lb = (qb - pb).norm();
 
+            if sa.plane != sb.plane
+                && distinct_glissile(sa.b, sb.b)
+                && [
+                    snap_endpoint(ua, la, sa, params.r_ann),
+                    snap_endpoint(ub, lb, sb, params.r_ann),
+                ]
+                .into_iter()
+                .flatten()
+                .all(|i| !self.is_physical_or_corner_node(i))
+            {
+                if !self.try_zip_segments(sa, sb, ua, ub, sigma_ext, params) {
+                    rejected_pairs.insert((sa.u, sa.v, sb.u, sb.v));
+                }
+                continue;
+            }
+
             // Pre-check glide-plane intersection BEFORE bisecting!
             // If `ua` is interior to `sa`, the only constraint is `sa.plane`; if snapped to endpoint, all arms of that endpoint!
-            let snap_a = if ua * la <= 0.6 * params.r_ann {
-                Some(sa.u)
-            } else if (1.0 - ua) * la <= 0.6 * params.r_ann {
-                Some(sa.v)
-            } else {
-                None
-            };
-            let snap_b = if ub * lb <= 0.6 * params.r_ann {
-                Some(sb.u)
-            } else if (1.0 - ub) * lb <= 0.6 * params.r_ann {
-                Some(sb.v)
-            } else {
-                None
-            };
+            let snap_a = snap_endpoint(ua, la, sa, params.r_ann);
+            let snap_b = snap_endpoint(ub, lb, sb, params.r_ann);
 
             let xa_hit = pa + (qa - pa) * ua;
             let xb_hit = pb + (qb - pb) * ub;
@@ -863,6 +1007,18 @@ impl DislocationNet {
                 continue;
             }
 
+            if !distinct_glissile(sa.b, sb.b) {
+                let blocked = |snap: Option<usize>, hit: Vec3, seg: SegmentRecord| match snap {
+                    Some(id) => self.move_blocked(id, x_coll, &segs),
+                    None => [seg.u, seg.v]
+                        .into_iter()
+                        .any(|tip| self.sweep_blocked(hit, x_coll, None, tip, seg.b, &segs)),
+                };
+                if blocked(snap_a, xa_hit, sa) || blocked(snap_b, xb_hit, sb) {
+                    rejected_pairs.insert((sa.u, sa.v, sb.u, sb.v));
+                    continue;
+                }
+            }
             let node_p = snap_a.unwrap_or_else(|| self.bisect_segment(sa.u, sa.v, ua).unwrap_or(sa.u));
             let node_q = snap_b.unwrap_or_else(|| self.bisect_segment(sb.u, sb.v, ub).unwrap_or(sb.u));
 
@@ -895,7 +1051,11 @@ impl DislocationNet {
                         &constraints,
                         1.5 * params.r_ann,
                     ) {
-                        if !self.merge_creates_super_burgers(s.u, s.v) {
+                        let lines = self.segments();
+                        if !self.merge_creates_super_burgers(s.u, s.v)
+                            && !self.move_blocked(s.u, x_coll, &lines)
+                            && !self.move_blocked(s.v, x_coll, &lines)
+                        {
                             self.merge_nodes(s.u, s.v, x_coll);
                             merged_short = true;
                             break;
@@ -1452,6 +1612,99 @@ impl DislocationNet {
         events
     }
 
+    /// Frictionless unilateral contact between unreacted, unlike glide lines.
+    /// The closest-point normal separates both *whole* segments at the start.
+    /// Enforcing its four endpoint inequalities also separates the linearly
+    /// swept segments throughout the accepted step, including endpoint hits.
+    fn limit_core_overlap(&self, dx: &mut [Vec3], params: &SimParams) -> f64 {
+        let segs = self.segments();
+        let Some(first) = segs.iter().find(|s| s.b.is_glissile_111()) else {
+            return 1.0;
+        };
+        if !segs.iter().any(|s| distinct_glissile(first.b, s.b)) {
+            return 1.0;
+        }
+        let mut constraints = Vec::new();
+        let core = params.elastic.a.min(params.r_ann);
+        let range = core + 2.0 * params.max_step_disp;
+        for (i, a) in segs.iter().enumerate() {
+            for b in &segs[i + 1..] {
+                if !distinct_glissile(a.b, b.b)
+                    || a.plane == b.plane
+                    || [a.u, a.v].iter().any(|id| *id == b.u || *id == b.v)
+                {
+                    continue;
+                }
+                let (p, q) = (self.node(a.u).pos, self.node(a.v).pos);
+                let (r, s) = (self.node(b.u).pos, self.node(b.v).pos);
+                let (u, v, d) = segment_closest_points(p, q, r, s);
+                if d >= range || d < 1e-12 {
+                    continue;
+                }
+                let n = ((p - r) + (q - p) * u - (s - r) * v) / d;
+                for ia in [a.u, a.v] {
+                    for ib in [b.u, b.v] {
+                        let gap =
+                            ((self.node(ia).pos - self.node(ib).pos).dot(n) - d.min(core)).max(0.0);
+                        if gap < 2.0 * params.max_step_disp {
+                            constraints.push((ia, ib, n, gap, d.min(core)));
+                        }
+                    }
+                }
+            }
+        }
+        if constraints.is_empty() {
+            return 1.0;
+        }
+        // Smooth nodes may slide in their plane. At a corner use the full
+        // glide nullspace; a junction's extra mobility constraints are already
+        // in its proposed displacement, so leave its correction to the neighbor.
+        let free = |id: usize, n: Vec3| -> Vec3 {
+            let arms = &self.node(id).arms;
+            if arms.iter().any(|a| a.b.is_junction_100()) {
+                return Vec3::ZERO;
+            }
+            let normals: Vec<_> = arms.iter().filter_map(|a| a.plane.unit_normal()).collect();
+            nullspace_projector(&normals).1.mul_vec(n)
+        };
+        for _ in 0..100 {
+            let mut worst = 0.0_f64;
+            for &(i, j, n, gap, _) in &constraints {
+                let penetration = -(gap + (dx[i] - dx[j]).dot(n));
+                if penetration <= 1e-10 {
+                    continue;
+                }
+                let (ni, nj) = (free(i, n), free(j, n));
+                let mobility = ni.norm_sq() + nj.norm_sq();
+                if mobility > 1e-12 {
+                    dx[i] += ni * (penetration / mobility);
+                    dx[j] -= nj * (penetration / mobility);
+                }
+                worst = worst.max(penetration);
+            }
+            if worst <= 1e-10 {
+                break;
+            }
+        }
+        let max_dx = dx.iter().map(|d| d.norm()).fold(0.0, f64::max);
+        let mut scale = (params.max_step_disp / max_dx).min(1.0);
+        // A coupled or immobile contact can leave a projection residual.
+        // Substep with a positive separation margin and advance the clock
+        // only by the accepted fraction. This also bounds remote-node motion.
+        for &(i, j, n, gap, distance) in &constraints {
+            let approach = (dx[j] - dx[i]).dot(n);
+            if approach > gap + 1e-9 {
+                scale = scale.min((gap + 0.01 * distance) / approach);
+            }
+        }
+        if scale < 1.0 {
+            for d in dx {
+                *d = *d * scale;
+            }
+        }
+        scale
+    }
+
     /// Advances the network by up to `dt_req` using a 2nd-order predictor-corrector step
     /// bounding both predictor and corrector nodal displacements by `max_step_disp`.
     pub fn step(&mut self, sigma_ext: Mat3, params: &SimParams, dt_req: f64) -> f64 {
@@ -1487,9 +1740,15 @@ impl DislocationNet {
             dt = params.max_step_disp / max_v_avg;
         }
 
+        let mut dx = vec![Vec3::ZERO; self.nodes.len()];
         for &(id, p0, v0) in &orig_pos {
             let v1 = self.node(id).vel;
-            self.node_mut(id).pos = p0 + (v0 + v1) * (0.5 * dt);
+            dx[id] = (v0 + v1) * (0.5 * dt);
+            self.node_mut(id).pos = p0;
+        }
+        dt *= self.limit_core_overlap(&mut dx, params);
+        for &id in &ids {
+            self.node_mut(id).pos += dx[id];
         }
 
         self.time += dt;
@@ -1497,5 +1756,71 @@ impl DislocationNet {
         self.handle_collisions_and_dissociations(sigma_ext, params);
         self.remesh(params);
         dt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::build_hopf_linked_loops;
+    use crate::topology::extract_patterns;
+
+    #[test]
+    fn hopf_linked_distinct_burgers_loops_never_ghost_to_zero() {
+        let p = SimParams {
+            enable_cross_slip: false,
+            ..SimParams::default()
+        };
+        let b = Burgers::B111_PPP;
+        for tau in [0.0, 0.004, 0.008] {
+            let sigma = Mat3::resolved_shear(
+                b.slip_planes_110()[0].unit_normal().unwrap(),
+                b.to_cartesian().normalized().unwrap(),
+                tau,
+            );
+            let mut net = build_hopf_linked_loops(60.0);
+            net.remesh(&p);
+            while net.time < 6000.0 - 1e-9 {
+                let dt = net.step(sigma, &p, (6000.0 - net.time).min(5.0));
+                assert!(dt > 0.0 && net.active_node_count() > 0);
+                net.check_invariants().unwrap();
+                let linked = extract_patterns(&net, 20.0)
+                    .iter()
+                    .any(|pat| pat.cycle_link_signature.iter().any(|&lk| lk.abs() >= 1));
+                assert!(
+                    linked || net.segments().iter().any(|s| s.b.is_junction_100()),
+                    "strand passage at tau={tau}, t={}",
+                    net.time
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aligned_attractive_cores_zip_a_conserved_100_junction() {
+        let mut net = DislocationNet::new();
+        let p = SimParams::default();
+        for (b, plane, offset) in [
+            (
+                Burgers::B111_PPP,
+                SlipPlane([1, -1, 0]),
+                Vec3::new(0.5, 0.5, 0.0),
+            ),
+            (
+                Burgers::new(1, -1, -1),
+                SlipPlane([1, 1, 0]),
+                Vec3::new(0.5, -0.5, 0.0),
+            ),
+        ] {
+            let z = Vec3::Z * 30.0;
+            net.add_closed_loop(
+                &[offset - z, offset + z, offset * 80.0 + z, offset * 80.0 - z],
+                b,
+                Some(plane),
+            );
+        }
+        net.handle_collisions_and_dissociations(Mat3::ZERO, &p);
+        net.check_invariants().unwrap();
+        assert!(net.segments().iter().any(|s| s.b.is_junction_100()));
     }
 }
