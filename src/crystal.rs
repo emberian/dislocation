@@ -164,35 +164,58 @@ impl SlipPlane {
     }
 
     /// Infers the unique crystallographic slip plane for a segment with Burgers vector `b` and chord `chord`,
-    /// snapped to `{110}` or `{100}` if aligned within `1e-3` radians, or reduced integer cross product if general.
+    /// snapped to `{110}` or `{100}` if aligned within `~0.014` rad (`cos > 0.9999`), or `UNCONSTRAINED` if non-crystallographic.
+    /// Pure-screw segments (`b × chord ≈ 0`) default to the first `{110}` plane containing `b`.
     pub fn from_burgers_and_chord(b: Burgers, chord: Vec3) -> Self {
         let b_vec = b.to_cartesian();
+        let b_len = b_vec.norm();
+        let c_len = chord.norm();
+        if b_len <= 1e-15 || c_len <= 1e-15 {
+            return b
+                .slip_planes_110()
+                .first()
+                .copied()
+                .unwrap_or(Self::UNCONSTRAINED);
+        }
         let n = b_vec.cross(chord);
-        if let Some(nu) = n.normalized() {
-            for cand in b.slip_planes_110() {
+        if n.norm() <= 1e-4 * b_len * c_len {
+            // Pure screw chord: any `{110}` containing `b` contains `chord` identically
+            return b
+                .slip_planes_110()
+                .first()
+                .copied()
+                .unwrap_or(Self::UNCONSTRAINED);
+        }
+        let nu = n / n.norm();
+        for cand in b.slip_planes_110() {
+            if let Some(cu) = cand.unit_normal() {
+                if nu.dot(cu).abs() > 0.9999 {
+                    return cand;
+                }
+            }
+        }
+        for raw in [
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [1, 1, 0],
+            [1, -1, 0],
+            [1, 0, 1],
+            [1, 0, -1],
+            [0, 1, 1],
+            [0, 1, -1],
+        ] {
+            let cand = Self::canonical(raw);
+            if b.can_glide_on(cand) {
                 if let Some(cu) = cand.unit_normal() {
-                    if nu.dot(cu).abs() > 0.9995 {
+                    if nu.dot(cu).abs() > 0.9999 {
                         return cand;
                     }
                 }
             }
-            for raw in [[1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 0], [1, -1, 0], [1, 0, 1], [1, 0, -1], [0, 1, 1], [0, 1, -1]] {
-                let cand = Self::canonical(raw);
-                if b.can_glide_on(cand) {
-                    if let Some(cu) = cand.unit_normal() {
-                        if nu.dot(cu).abs() > 0.9995 {
-                            return cand;
-                        }
-                    }
-                }
-            }
         }
-        // Fallback for pure screw or junction: pick first valid {110} or unconstrained
-        if let Some(&first) = b.slip_planes_110().first() {
-            first
-        } else {
-            Self::UNCONSTRAINED
-        }
+        // Non-screw chord not lying in a `{110}` or `{100}` plane must remain UNCONSTRAINED
+        Self::UNCONSTRAINED
     }
 
     pub fn apply_oh(self, g: &OhOp) -> Self {

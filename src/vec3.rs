@@ -186,6 +186,16 @@ impl Mat3 {
         Self::sym_outer(n, m) * tau
     }
 
+    /// Independent resolved shear control `(tau1, tau2)` on two conjugate planes `(n1, n2)` sharing zone axis `b_hat`
+    /// (`n1 · b_hat = n2 · b_hat = 0`, `|n1 · n2| < 1`): satisfies `n1 · sigma · b_hat = tau1` and `n2 · sigma · b_hat = tau2`!
+    #[inline]
+    pub fn dual_plane_shear(n1: Vec3, n2: Vec3, b_hat: Vec3, tau1: f64, tau2: f64) -> Self {
+        let c = n1.dot(n2);
+        let denom = (1.0 - c * c).max(1e-12);
+        let q = (n1 * (tau1 - c * tau2) + n2 * (tau2 - c * tau1)) / denom;
+        Self::sym_outer(q, b_hat)
+    }
+
     #[inline]
     pub fn mul_vec(self, v: Vec3) -> Vec3 {
         Vec3([
@@ -372,11 +382,16 @@ pub fn segment_closest_points(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f
     (s, t, diff.norm())
 }
 
-/// Projects `x0` onto the closest point satisfying `n_k · (x - p_k) = 0` for up to 3 planes.
-pub fn project_point_onto_planes(x0: Vec3, constraints: &[(Vec3, Vec3)]) -> Vec3 {
+/// Projects `x0` onto the closest point satisfying `n_k · (x - p_k) = 0` for all constraints,
+/// returning `None` if the planes are inconsistent (e.g. distinct parallel planes) or require moving
+/// farther than `max_disp` from `x0`.
+pub fn project_point_onto_planes_checked(
+    x0: Vec3,
+    constraints: &[(Vec3, Vec3)],
+    max_disp: f64,
+) -> Option<Vec3> {
     let mut x = x0;
-    // Alternating / Gram-Schmidt exact intersection for <= 3 planes
-    for _ in 0..8 {
+    for _ in 0..32 {
         let mut max_err = 0.0f64;
         for &(n_raw, p) in constraints {
             if let Some(n) = n_raw.normalized() {
@@ -385,9 +400,19 @@ pub fn project_point_onto_planes(x0: Vec3, constraints: &[(Vec3, Vec3)]) -> Vec3
                 x -= n * err;
             }
         }
-        if max_err < 1e-12 {
+        if max_err < 1e-10 {
             break;
         }
     }
-    x
+    for &(n_raw, p) in constraints {
+        if let Some(n) = n_raw.normalized() {
+            if (x - p).dot(n).abs() > 1e-6 {
+                return None;
+            }
+        }
+    }
+    if (x - x0).norm() > max_disp {
+        return None;
+    }
+    Some(x)
 }

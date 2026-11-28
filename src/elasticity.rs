@@ -80,7 +80,7 @@ pub fn segment_stress_nonsingular(
     // j03 = int du / Ra^3 = (1/rho2) * [u / Ra]_{u1}^{u2}
     let du_over_r = diff_u_over_r(u1, r1, u2, r2, rho2);
     let j03 = du_over_r / rho2;
-    // j13 = int u du / Ra^3 = [-1 / Ra]_{u1}^{u2} = (r1 - r2)/(r1*r2)
+    // j13 = int u du / Ra^3 = [-1 / Ra]_{u1}^{u2} = (r2 - r1)/(r1*r2)
     let j13 = if u1 * u2 > 0.0 {
         (u2 - u1) * (u2 + u1) / (r1 * r2 * (r1 + r2))
     } else {
@@ -145,11 +145,13 @@ pub fn segment_elastic_self_force_node4(
         return Vec3::ZERO;
     }
     let t = seg / l;
-    let la = (l * l + p.a * p.a).sqrt();
+    let l2 = l * l;
+    let la = (l2 + p.a * p.a).sqrt();
+    let la_minus_a = l2 / (la + p.a);
     let t_dot_b = t.dot(b);
     let dir = t.cross(t.cross(b)); // b_parallel - b = -(b_perp)
-    let term_nu = (p.nu / (1.0 - p.nu)) * (((la + l) / p.a).ln() - 2.0 * (la - p.a) / l);
-    let term_2 = (la - p.a) * (la - p.a) / (2.0 * la * l);
+    let term_nu = (p.nu / (1.0 - p.nu)) * (((la + l) / p.a).ln() - 2.0 * la_minus_a / l);
+    let term_2 = (la_minus_a * la_minus_a) / (2.0 * la * l);
     let coeff = -(p.mu / (4.0 * std::f64::consts::PI)) * t_dot_b * (term_nu - term_2);
     dir * coeff
 }
@@ -246,16 +248,10 @@ pub fn segment_pair_pk_forces(
     let mut fi = Vec3::ZERO;
     let mut fj = Vec3::ZERO;
 
-    if ratio > 4.5 {
-        // 1-point midpoint quadrature (`s = 0`, `N(-s) = N(+s) = 0.5`)
-        let sig = segment_stress_nonsingular(xk, xl, b_kl, mid, p);
-        let fpk = sig.mul_vec(b_ij).cross(t_ij) * l_ij;
-        return (fpk * 0.5, fpk * 0.5);
-    }
-
-    let (pts, wts): (&[f64], &[f64]) = if ratio > 1.5 {
+    let (pts, wts): (&[f64], &[f64]) = if ratio > 5.5 {
+        // 2-point Gauss-Legendre preserves exact linear nodal moment `(1/2 ± s)` in the far field
         (&GL2_PTS, &GL2_WTS)
-    } else if ratio > 0.35 {
+    } else if ratio > 1.2 {
         (&GL4_PTS, &GL4_WTS)
     } else {
         (&GL8_PTS, &GL8_WTS)
@@ -426,5 +422,72 @@ mod tests {
             num,
             rel_err
         );
+    }
+
+    #[test]
+    fn segment_pair_pk_forces_preserves_nodal_moments() {
+        let p = ElasticParams::default();
+        // Parallel staggered screws at ratio = 5.0 (d=160, L=32), oblique near-field at ratio = 1.5, and close approach
+        let cases = [
+            (
+                Vec3::new(160.0, 0.0, 16.0),
+                Vec3::new(160.0, 0.0, 48.0),
+                Vec3::Z,
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 32.0),
+                Vec3::Z,
+                1e-6,
+            ),
+            (
+                Vec3::new(24.0, -5.0, 4.0),
+                Vec3::new(38.0, 11.0, -6.0),
+                Vec3::new(1.0, 1.0, 1.0) / 3.0_f64.sqrt(),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(18.0, -18.0, 0.0),
+                Vec3::new(1.0, -1.0, 1.0) / 3.0_f64.sqrt(),
+                5e-5,
+            ),
+            (
+                Vec3::new(3.5, -2.0, 1.0),
+                Vec3::new(15.5, 10.0, -3.0),
+                Vec3::new(1.0, 1.0, 1.0) / 3.0_f64.sqrt(),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(14.0, 14.0, 0.0),
+                Vec3::new(-1.0, 1.0, 1.0) / 3.0_f64.sqrt(),
+                3e-3,
+            ),
+        ];
+
+        for (xi, xj, bij, xk, xl, bkl, tol) in cases {
+            let (fi, fj) = segment_pair_pk_forces(xi, xj, bij, xk, xl, bkl, &p);
+            let seg = xj - xi;
+            let l = seg.norm();
+            let t = seg / l;
+            let mid = (xi + xj) * 0.5;
+            let n_sub = 64;
+            let mut ref_i = Vec3::ZERO;
+            let mut ref_j = Vec3::ZERO;
+            for sub in 0..n_sub {
+                let s0 = -0.5 + sub as f64 / n_sub as f64;
+                let ds = 1.0 / n_sub as f64;
+                for (&gp, &gw) in GL8_PTS.iter().zip(GL8_WTS.iter()) {
+                    let s = s0 + (gp + 0.5) * ds;
+                    let x = mid + seg * s;
+                    let sig = segment_stress_nonsingular(xk, xl, bkl, x, &p);
+                    let fpk = sig.mul_vec(bij).cross(t) * (l * ds * gw);
+                    ref_i += fpk * (0.5 - s);
+                    ref_j += fpk * (0.5 + s);
+                }
+            }
+            let ei = (fi - ref_i).norm() / ref_i.norm().max(1e-12);
+            let ej = (fj - ref_j).norm() / ref_j.norm().max(1e-12);
+            assert!(
+                ei < tol && ej < tol,
+                "pair PK force error too large: ei={:e}, ej={:e} (tol={:e})",
+                ei,
+                ej,
+                tol
+            );
+        }
     }
 }
