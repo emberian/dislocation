@@ -191,6 +191,36 @@ fn cmd_verify() {
     }
 }
 
+fn evolve_tetralock(
+    net: &mut DislocationNet,
+    tau: f64,
+    junction_threshold: f64,
+) -> Result<(), String> {
+    let b = Burgers::B111_PPP;
+    let planes = b.slip_planes_110();
+    let n1 = planes[0].unit_normal().unwrap();
+    let n2 = planes[1].unit_normal().unwrap();
+    let b_hat = b.to_cartesian().normalized().unwrap();
+    let p = SimParams {
+        enable_cross_slip: false,
+        peierls_junction_100: junction_threshold,
+        ..SimParams::default()
+    };
+    let stages = [
+        StressStage {
+            sigma: Mat3::dual_plane_shear(n1, n2, b_hat, tau, 0.0),
+            duration: 38_000.0,
+            cross_slip_on: false,
+        },
+        StressStage {
+            sigma: Mat3::ZERO,
+            duration: 2_000.0,
+            cross_slip_on: false,
+        },
+    ];
+    run_stages(net, &stages, &p, 20.0, 1200)
+}
+
 fn cmd_probe() {
     let b = Burgers::B111_PPP;
     let planes = b.slip_planes_110();
@@ -208,30 +238,15 @@ fn cmd_probe() {
         (0.016, 0.025),
         (0.016, 0.050),
     ] {
-        let mut p = SimParams::default();
-        p.enable_cross_slip = false;
-        p.peierls_junction_100 = junction_threshold;
         let mut net = build_tetralock_source(Vec3::ZERO, 160.0);
-        let stages = [
-            StressStage {
-                sigma: Mat3::dual_plane_shear(n1, n2, b_hat, tau, 0.0),
-                duration: 38_000.0,
-                cross_slip_on: false,
-            },
-            StressStage {
-                sigma: Mat3::ZERO,
-                duration: 2_000.0,
-                cross_slip_on: false,
-            },
-        ];
-        let res = run_stages(&mut net, &stages, &p, 20.0, 1200);
+        let res = evolve_tetralock(&mut net, tau, junction_threshold);
         let pats = extract_patterns(&net, 180.0);
         let active = pats.iter().filter(|x| !x.is_passive_radiation).count();
         let passive = pats.iter().filter(|x| x.is_passive_radiation).count();
         let posts: Vec<_> = net
             .segments()
             .into_iter()
-            .filter(|s| s.b.is_junction_100())
+            .filter(|s| matches!(s.b.0, [2 | -2, 0, 0]))
             .collect();
         let half = 160.0 / (2.0 * 3.0_f64.sqrt());
         let max_post_offset = posts
@@ -755,5 +770,22 @@ fn cmd_trace() {
             pats.iter().filter(|x| !x.is_passive_radiation).count(),
             pats.iter().filter(|x| x.is_passive_radiation).count(),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "long trajectory; run with cargo test --release"
+    )]
+    fn zero_threshold_tetralock_preserves_glide_planes_through_40000() {
+        let mut net = build_tetralock_source(Vec3::ZERO, 160.0);
+        evolve_tetralock(&mut net, 0.016, 0.0).unwrap();
+        assert!((net.time - 40_000.0).abs() < 1e-8);
+        net.check_invariants().unwrap();
     }
 }

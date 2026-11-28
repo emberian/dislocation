@@ -116,6 +116,8 @@ Under a fixed, spatially uniform periodic stress protocol $\boldsymbol{\sigma}^{
 
 ---
 
+Two qualifications apply to these operational criteria. If two identical translated daughters repeat the same spatial offsets independently, their middle descendants coincide at **a + d**. They may annihilate or react, and a cubic rotation of one daughter changes the next offsets. For a tree of k−1 unit Hopf bonds whose signed lineages persist, **k ≤ 1 + N_cross** counts how many inter-lineage passages the drive must supply. Ordinary forest cutting provides such events. GPT-6.2 Astra derived both design observations. [Wave 1 review](reviews/2026-11-28-astra-wave1-review.md) · [Examples and assumptions](RESULTS.md#62-two-design-observations)
+
 ## 4. Concrete Search Space and Experimental Plan
 
 Rather than blindly mutating random 3D tangles (almost all of which either shrink to zero under line tension or explode into unstructured forest hardening), we structure the search constructively up the rungs:

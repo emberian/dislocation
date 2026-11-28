@@ -1,6 +1,6 @@
 # RESULTS.md — Verified 3D Dislocation Dynamics Probes, Replication Search, and Physical Bounds
 
-All numerical results below are reproduced from a clean checkout via:
+The following commands run the verification, probes and search. Section 3.1 uses the corrected glide mobility. Section 5 records the 104-candidate search launched after the contact fix and before the mobility correction.
 
 ```sh
 cargo test --release
@@ -11,7 +11,7 @@ cargo run --release -- trace
 cargo run --release -- search 22
 ```
 
-Parameters unless noted: non-singular isotropic BCC elasticity ($\mu = 1$, $\nu = 0.32$, core width $a = 2b$, core cutoff $r_0 = 0.5b$, annihilation/reaction capture radius $r_{\text{ann}} = 3b$), primitive $\frac{1}{2}\langle 111 \rangle$ glissile dislocations on $\{110\}$ planes reacting into $\langle 100 \rangle$ binary junctions, zero artificial fixed-coordinate node flags, and strict structural/Kirchhoff/in-plane invariant checks (`DislocationNet::check_invariants`).
+Parameters unless noted: non-singular isotropic BCC elasticity ($\mu = 1$, $\nu = 0.32$, core width $a = 2b$, core cutoff $r_0 = 0.5b$, annihilation/reaction capture radius $r_{\text{ann}} = 3b$), primitive $\frac{1}{2}\langle 111 \rangle$ glissile dislocations on $\{110\}$ planes reacting into $\langle 100 \rangle$ binary junctions, an explicit local ⟨100⟩ Peierls threshold of 0.025 μ, and structural/Kirchhoff/in-plane checks (`DislocationNet::check_invariants`).
 
 ---
 
@@ -43,29 +43,38 @@ Using `Mat3::dual_plane_shear(n1, n2, b_hat, 0.015, 0.0)` sets the external reso
 
 ---
 
-## 3. Rung 0 Loop Emission vs. Small-Anchor Self-Unzipping and Hopf-Link Collapse (`probe`)
+## 3. Emission and contact reactions
 
-### 3.1 Rank-3 0D-Pinned `[2,0,0]` Triple-Junction Source (`build_tetralock_source`, $L = 160b$)
-Intersecting $\mathbf{b}_{\text{main}} = \frac{1}{2}[111]$ on $(1\bar{1}0)$, $\mathbf{b}_{\text{lock}} = \frac{1}{2}[1\bar{1}\bar{1}]$ on $(101)$, and $\mathbf{b}_{\text{junc}} = [100]$ (`[2,0,0]` in half-lattice units) on $(010)$ produces triple junctions with
-$$\det \begin{pmatrix} 1 & -1 & 0 \\ 1 & 0 & 1 \\ 0 & 1 & 0 \end{pmatrix} = -1 \ne 0 \quad (\operatorname{rank} = 3),$$
-locking the source endpoints in **0D ($\mathbf{V} \equiv \mathbf{0}$)** by conservative glide constraints alone, with wide ($W = 1.15L$) anchor closures ($38{,}000\,t_0$ pulse + $2{,}000\,t_0$ relax):
+### 3.1 Tetralock
 
-| Applied Shear $\tau_1 / \mu$ | Segments | Total Line Length | Active Complexes | Detached Passive Loops | Outcome |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| $0.0040$ | $50$ | $1048.7\,b$ | $1$ | $0$ | Sub-critical bow |
-| $0.0080$ | $88$ | $2038.9\,b$ | $1$ | $0$ | Super-critical bow |
-| $0.0120$ | $138$ | $3557.1\,b$ | $1$ | $0$ | Kidney wrap around `[2,0,0]` posts |
-| **$0.0160$** | $175$ | $4698.5\,b$ | $2$ | **$1$** | **Self-annihilates behind posts; detaches closed Rung 0 loop** |
+The active span is 160b, the anchor width is 184b and the initial post length is 88b. Three independent normals, (1,−1,0), (1,0,1) and (0,1,0), give zero endpoint velocity as long as these arms persist. Interior [200] nodes have one assigned plane. Below the junction threshold the code adds two normals perpendicular to the post. At threshold zero those extra normals never activate and the post retains transverse drag 50. The historical setting 0.050 μ is twice the model default and 3.125 times the applied 0.016 μ pulse. The mobility test uses the total local PK force per unit length, so these ratios do not directly predict unlocking. The protocol applies shear for 38,000 t₀ followed by 2,000 t₀ at zero stress, with cross-slip disabled.
+
+At the end of relaxation, `post_segs` counts mesh segments carrying ±[2,0,0] in half-lattice units. `max_post_offset` is the largest lateral distance from one of their endpoints to the nearer of the two original post axes. The probe returns 0.00 for this distance when no post segments survive. `active_sources` counts active complexes under the 180b binding criterion.
 
 ### 3.2 Small-Anchor Self-Unzipping (`build_sessile_locked_source`, $W = 38b \ll L = 160b$)
 When the anchoring lock loops are much smaller than the active Frank–Read span ($W = 38b, J = 24b$, rank-2 junction line along $\mathbf{n}_{\text{main}} \times \mathbf{n}_{\text{lock}}$), the anchor loops' own shrinking stress $\sim \mu b / (2\pi W) > \tau_{\text{FR}}(L)$ unzips both `[2,0,0]` junctions from behind:
 - $\tau_1 = 0.0060\,\mu$: `remaining_[200]_segs = 0`, `active = 0`, `passive_loops = 0` (total collapse).
 - $\tau_1 = 0.0120\,\mu$: `remaining_[200]_segs = 0`, `active = 0`, `passive_loops = 1` (anchor destroyed, single unpinned loop left).
 
-### 3.3 Catenated Hopf-Link Collapse & Cutting (`build_hopf_linked_loops`, $R = 60b$, $6{,}000\,t_0$)
-Testing Schneider's (1977, Fig. 2) catenated memory primitive — two Hopf-linked glissile loops ($\mathbf{b}_1 = \frac{1}{2}[111]$ on $(1\bar{1}0)$, $\mathbf{b}_2 = \frac{1}{2}[\bar{1}11]$ on $(110)$, initial $|\operatorname{Lk}| = 1$):
-- $\tau = 0.0040\,\mu$ and $0.0080\,\mu$: both unpinned loops contract under positive line tension $\Gamma_l$, collide at the core, and **annihilate to zero segments** (`complexes = 0, nodes = 0`). Unpinned glissile Hopf links are *not* passive equilibrium memory states at low Peierls friction; surviving zero-stress relaxation requires $R > \Gamma_l / (\tau_P b)$ or multi-plane sessile junctions.
-- $\tau = 0.0120,\,0.0160,\,0.0240\,\mu$ (resolved on $(1\bar{1}0)$): Loop 1 expands while unloaded Loop 2 contracts into it and cuts/reconnects (`complexes = 1, max |Lk| = 0`).
+### 3.3 Hopf pair
+
+The radius is 60b. Loop A carries ½[111] on (1,−1,0) and B carries ½[−111] on (110). In half-lattice units the two possible products are [0,2,2] and [2,0,0]. Only the latter passes the model's Frank energy filter. The applied shear is resolved on A's plane. Each trajectory starts at |Lk| = 1 and runs to 6000 t₀ with cross-slip disabled.
+
+**Failure traced on the parent revision.** Instrumenting the accepted glide update, point merge, four-arm split, short-edge collapse and coarsening separately gave the following sequence. Times are in t₀. The old spatial hash broke equal-distance ties in unspecified order, so these are individual traces.
+
+| τ/μ | First mixed four-arm contact | Neutral dissociation into two unlinked circuits | Last node removed | Final operator |
+|---:|---:|---:|---:|---|
+| 0 | 95 | 3560 | 3790.593 | Remesh coarsening |
+| 0.004 | 75 | 2830.591 | 4431.716 | Contact merge |
+| 0.008 | 65 | 2316.049 | 5814.758 | Contact merge |
+
+The first point merge discarded the approach side. At the neutral split each pair of outgoing arms summed to zero. The trial placed the two pairs at finite offsets, checked final clearance and scored the work of their separating velocities. The winning trial reopened them unlinked. Linking is undefined while the circuits share a point. Once separated each loop could shrink independently. Kirchhoff conservation held throughout.
+
+**Corrected mechanics.** Unreacted distinct glissile lines on intersecting planes experience unilateral core contact. A supporting plane bounds their relative displacement over the accepted linear sweep. A point encounter can become a binary junction when a finite interval of the common plane trace lies inside both capture tubes, the oriented Burgers sum is ⟨100⟩ and the trial tips open under the computed forces. Coarsening and same-line contact also test whether their swept arms pierce a foreign strand. This latter check matters even with correct glide contact, when the hole in a threaded polygon becomes comparable to the capture radius. The test checks every accepted step. The separate attractive-pair test produces a finite ⟨100⟩ connector.
+
+With maximum requested timestep 5 t₀, final lengths at τ/μ = 0, 0.004 and 0.008 were 143.10b, 117.30b and 83.09b. Halving the timestep at 0.004 μ gave |Lk| = 1, six nodes and length 122.24b. The closest distance was 0.123b in the coarser run and 2.000b in the finer run. The glide update constrains relative approach, while local topology edits work at finite capture radius. The surviving link is reproduced more precisely than the final core separation. The finite-time result establishes neither long-time equilibrium nor a cutting stress. Once a real zipper forms, linking of two disjoint circuits is no longer defined.
+
+**OpenDiS cross-check.** OpenDiS revision `7736df5` pins ExaDiS `a1a5deb`. Its retroactive collision module bounds pairs with swept spheres and minimizes segment distance over the timestep as well as over both segments. It splits hit segments as needed, adjusts the collision point for glide constraints and merges the nodes. Its serial topology module tries arm partitions, computes velocities and accepts an opening split by comparing power dissipation with the original node. It also checks short adjacent segments and distinguishes BCC binary-junction geometry. The BCC example uses the proximity collision option, BCC mobility and two sources with an allowed ⟨100⟩ sum. Our supporting-plane update and finite-overlap nucleus are explicit modeling choices. This source comparison gives neither a quantitative validation against ExaDiS trajectories nor a screened-Coulomb cutting stress. [Retroactive collisions](https://github.com/LLNL/exadis/blob/a1a5debb400189f294fcb2a429292c28f757d3e0/src/collision_types/collision_retroactive.cpp) · [Topology](https://github.com/LLNL/exadis/blob/a1a5debb400189f294fcb2a429292c28f757d3e0/src/topology_types/topology_serial.h) · [BCC example](https://github.com/LLNL/exadis/blob/a1a5debb400189f294fcb2a429292c28f757d3e0/examples/04_bcc_junction/test_bcc_junction.py)
 
 ---
 
@@ -92,32 +101,39 @@ Two glissile circuits ($\frac{1}{2}[111]$ on $(1\bar{1}0)$ and $\frac{1}{2}[1\ba
 
 ---
 
-## 5. Multi-Family Parallel Search Across 104 Rung 1 Candidates (`search`)
+## 5. Four-family search
 
 *(Pending completion of the 104-candidate 22-thread run across `AsymmetricTerrace`, `AsymmetricTerraceExcursion`, `SuperjoggedDipole`, and `DualSpeciesJunction`; full table to be inserted upon exit.)*
 
 ---
 
-## 6. Exact Rung 2b Bounds: Worst-Word $1/r$ Crosstalk and Topological Link Conservation
+## 6. Stress windows and link accounting
 
 ### 6.1 Exact Worst-Word Peach–Koehler Crosstalk (`crosstalk`)
 For a $k$-slot chain along $\hat{\mathbf{n}}_1$ at slot pitch $D$ where slot $m$ carries binary sign state $s_m \in \{+1, -1\}$ ($\mathbf{b} \to \pm\mathbf{b}$ on identical slot geometry, verified free of dangling nodes via `check_invariants`), linear superposition gives the resolved shear at slot $0$'s active bowing midpoint:
 $$\tau_0(\mathbf{s}) = \bar{\tau}_0 + \sum_{m \ne 0} c_{0m} s_m, \qquad \max_{\mathbf{s} \in \{\pm 1\}^{k-1}} |\tau_0(\mathbf{s}) - \bar{\tau}_0| = \sum_{m \ne 0} |c_{0m}|.$$
-Measured exact worst-word half-width $\sum_{m \ne 0} |c_{0m}|$ (and percentage of $\tau_{\text{FR}}(L)$):
+The table gives the measured half-width in units of μ for every pitch and word length in the command. The reference Frank–Read stresses are 0.00129, 0.00378 and 0.01074 μ for spans 900b, 240b and 60b respectively. Opposite extreme words reproduce the sum of absolute coefficients to within 10⁻¹² μ.
 
-| Slot Architecture | Pitch $D$ ($D/L$) | $k = 3$ | $k = 5$ | $k = 9$ | $k = 17$ | Scaling Regime |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Extended line slot** ($L=900b, h=450b$, $\tau_{\text{FR}} = 0.00129\mu$) | $80b$ ($0.09$) | $0.00055\mu$ ($43.0\%$) | $0.00110\mu$ ($85.3\%$) | $0.00210\mu$ (**$163.5\%$**) | $0.00328\mu$ (**$255.3\%$**) | Logarithmic $H_m$ ($1/r$ unscreened) |
-| | $120b$ ($0.13$) | $0.00055\mu$ ($42.7\%$) | $0.00107\mu$ ($83.5\%$) | $0.00189\mu$ (**$146.7\%$**) | $0.00224\mu$ (**$174.4\%$**) | Logarithmic $H_m \to$ dipole |
-| | $240b$ ($0.27$) | $0.00052\mu$ ($40.7\%$) | $0.00088\mu$ ($68.0\%$) | $0.00100\mu$ ($78.0\%$) | $0.00113\mu$ ($87.9\%$) | Near-field crossover |
-| **Rung-1 terrace slot** ($L=240b, h=158.4b$, $\tau_{\text{FR}} = 0.00378\mu$) | $80b$ ($0.33$) | $0.00158\mu$ ($41.7\%$) | $0.00249\mu$ ($65.8\%$) | $0.00277\mu$ ($73.4\%$) | $0.00311\mu$ ($82.4\%$) | Bound near-field ($D < L$) |
-| | $120b$ ($0.50$) | $0.00136\mu$ ($36.1\%$) | $0.00145\mu$ ($38.3\%$) | $0.00172\mu$ ($45.4\%$) | $0.00183\mu$ ($48.4\%$) | Dipole $1/R^2$ crossover |
-| | $240b$ ($1.00$) | $0.00009\mu$ ($2.3\%$) | $0.00018\mu$ ($4.8\%$) | $0.00022\mu$ ($5.9\%$) | $0.00024\mu$ ($6.3\%$) | Closed multipole $1/R^3$ |
-| | $480b$ ($2.00$) | $0.00009\mu$ ($2.5\%$) | $0.00011\mu$ ($2.8\%$) | $0.00011\mu$ ($3.0\%$) | $0.00011\mu$ ($3.0\%$) | $\zeta(3)$-convergent tail |
-| **Compact loop slot** ($L=60b, h=40b$, $\tau_{\text{FR}} = 0.01074\mu$) | $80b$ ($1.33$) | $0.00080\mu$ ($7.4\%$) | $0.00097\mu$ ($9.0\%$) | $0.00104\mu$ ($9.7\%$) | $0.00107\mu$ ($9.9\%$) | $\zeta(3)$-convergent ($< 10\%$ as $k \to \infty$) |
-| | $240b$ ($4.00$) | $0.00005\mu$ ($0.5\%$) | $0.00006\mu$ ($0.5\%$) | $0.00006\mu$ ($0.6\%$) | $0.00006\mu$ ($0.6\%$) | $\zeta(3)$-convergent ($< 0.7\%$ as $k \to \infty$) |
+| Span, height (b) | Pitch (b) | k=3 | k=5 | k=9 | k=17 |
+|---|---:|---:|---:|---:|---:|
+| 900, 450 | 80 | 0.00055 | 0.00110 | 0.00210 | 0.00328 |
+| | 120 | 0.00055 | 0.00107 | 0.00189 | 0.00224 |
+| | 240 | 0.00052 | 0.00088 | 0.00100 | 0.00113 |
+| | 480 | 0.00035 | 0.00041 | 0.00046 | 0.00048 |
+| 240, 158.4 | 80 | 0.00158 | 0.00249 | 0.00277 | 0.00311 |
+| | 120 | 0.00136 | 0.00145 | 0.00172 | 0.00183 |
+| | 240 | 0.00009 | 0.00018 | 0.00022 | 0.00024 |
+| | 480 | 0.00009 | 0.00011 | 0.00011 | 0.00011 |
+| 60, 40 | 80 | 0.00080 | 0.00097 | 0.00104 | 0.00107 |
+| | 120 | 0.00038 | 0.00043 | 0.00045 | 0.00046 |
+| | 240 | 0.00005 | 0.00006 | 0.00006 | 0.00006 |
+| | 480 | 0.00001 | 0.00001 | 0.00001 | 0.00001 |
 
-### 6.2 Three Exact Structural Obstructions
-1. **Second-Generation Translational Coincidence (`a + d` Collision)**: If a deterministic, translation-invariant 1-period map sends an isolated parent $X$ to $(X + \mathbf{a}) \sqcup (X + \mathbf{d})$, independent evolution in generation 2 places the four descendants at $2\mathbf{a},\; \mathbf{a}+\mathbf{d},\; \mathbf{d}+\mathbf{a},\; 2\mathbf{d}$: **the middle two coincide at $\mathbf{a} + \mathbf{d}$**. Any genuine multi-generation crystal replicator ($1 \to 2 \to 4$) must break independent translational invariance via mutual $1/r$ rerouting ($\eta > r_{\text{bind}}/2$), conjugate-plane symmetry breaking, or alternating daughter orientations.
-2. **Elastic Binding vs. Crosstalk Dilemma**: In the line-like regime ($D \ll L$, required whenever slots stay within strong elastic dipole binding $D \lesssim h$), worst-word crosstalk grows as $\frac{\mu b}{2\pi D}(H_{\lfloor(k-1)/2\rfloor} + H_{\lceil(k-1)/2\rceil}) \le \delta$, capping $k$ to small integers ($k \le 3\text{–}5$ before $\sum |c_{0m}|$ overwhelms switching margins). Separating compact closed loops to $D \ge L$ restores bounded $\zeta(3)$ crosstalk ($\propto D^{-3}$), **at the price of losing elastic dipole binding** ($\tau_{\text{bind}} \propto D^{-3} \ll \tau_{\text{drive}}$).
-3. **Topological Link-Conservation Bound ($k \le 1 + N_{\text{cross}}$)**: If slots at $D \ge L$ are instead held together topologically by a tree of $k-1$ unit Hopf links (Schneider 1977 Model 1), local self-pinch and disjoint cross-slip preserve signed inter-lineage Gauss linking sums $\Lambda_{ij}$. Producing two mutually unlinked, internally Hopf-bound daughters doubles total tree linking from $k-1$ to $2(k-1)$ and therefore requires **at least $k-1$ inter-lineage strand-crossing reconnections per cycle**: $k \le 1 + N_{\text{cross}}$. With self-reconnection only ($N_{\text{cross}} = 0$), $k \le 1$.
+At k=17 and 80b pitch the extended slot reaches 255.3% of its reference stress. The 240b terrace at 240b pitch reaches 6.3%. A compact closed loop has a far stress of order 1/R³, giving a convergent row sum. These finite-word measurements constrain a specified readout at a specified position.
+
+### 6.2 Two design observations
+
+GPT-6.2 Astra derived the following observations in the Wave 1 review. [Review, §§5–6](reviews/2026-11-28-astra-wave1-review.md)
+
+1. **Second-generation symmetry.** Independent exact translation of each daughter by either **a** or **d** gives positions 2**a**, **a** + **d**, **d** + **a**, 2**d**. Coincidence of the middle descendants leaves their dynamics open. In HighLife (B36/S23), middle replicator descendants annihilate and replication continues in an unbounded Pascal-mod-2 (Sierpiński gasket) pattern. In a crystal opposite-sign loops can annihilate, daughters rotated by a cubic symmetry can follow different paths, and colliding daughters can form another junction or species. Four simultaneous undisturbed translations are a stricter demand than unbounded growth. [David I. Bell’s HighLife examples](https://www.tip.net.au/~dbell/articles/HighLife.zip)
+2. **Strand-passage accounting.** For a tree of k−1 unit Hopf bonds with fixed oriented lineages, self-pinches away from other lines preserve the sum of signed links for each pair. Producing two identically oriented copies with no cross-copy links or compensating linked radiation requires at least k−1 units of inter-lineage linking change. With simple passages of one unit, k ≤ 1 + N_cross. Dislocation forest cutting is routine in crystals. The count specifies required events. Their energies, rates and available drive determine whether the cycle can supply them. A junction reaction that mixes lineage labels changes the premises.

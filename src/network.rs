@@ -226,7 +226,7 @@ impl DislocationNet {
                         return false;
                     }
                     pl.unit_normal()
-                        .map_or(false, |nu| chord.dot(nu).abs() <= 1e-4 * chord.norm().max(1.0))
+                        .map_or(false, |nu| chord.dot(nu).abs() <= 1e-7 * chord.norm().max(1.0))
                 };
                 let new_plane = if plane_fits(old_plane) {
                     old_plane
@@ -524,90 +524,8 @@ impl DislocationNet {
         }
 
         // 3. Constrained crystallographic glide projection + anisotropic line/glide drag + Peierls threshold
-        let ids = self.active_node_ids();
-        for id in ids {
-            let pos_i = self.node(id).pos;
-            let raw_f = self.node(id).force;
-            let arms = self.node(id).arms.clone();
-
-            let mut normals: Vec<Vec3> = Vec::with_capacity(arms.len() + 2);
-            let mut drag_trans = 0.0f64;
-            let mut drag_tang = 0.0f64;
-            let mut f_thresh = 0.0f64;
-            let mut avg_t = Vec3::ZERO;
-
-            for arm in &arms {
-                let pos_j = self.node(arm.to).pos;
-                let seg = pos_j - pos_i;
-                let len = seg.norm().max(1e-6);
-                let t = seg / len;
-                let b_cart = arm.b.to_cartesian();
-                let b_mag = b_cart.norm();
-
-                if let Some(n) = arm.plane.unit_normal() {
-                    normals.push(n);
-                }
-
-                if arm.b.is_junction_100() {
-                    // Evaluate sessile unlocking from segment's own local Peach-Koehler stress (invariant under bisection!)
-                    let mid = (pos_i + pos_j) * 0.5;
-                    let sig_loc = sigma_ext + self.internal_stress_at(mid, &params.elastic);
-                    let f_pk_per_len = sig_loc.mul_vec(b_cart).cross(t).norm();
-                    if f_pk_per_len < params.peierls_junction_100 * b_mag {
-                        let ref_axis = if t.x().abs() < 0.8 { Vec3::X } else { Vec3::Y };
-                        if let Some(n1) = t.cross(ref_axis).normalized() {
-                            let n2 = t.cross(n1);
-                            normals.push(n1);
-                            normals.push(n2);
-                        }
-                        drag_trans += 0.5 * len * params.drag_glide;
-                        drag_tang += 0.5 * len * params.drag_glide;
-                        f_thresh += 0.5 * len * b_mag * params.peierls_edge;
-                    } else {
-                        drag_trans += 0.5 * len * params.drag_junction_100;
-                        drag_tang += 0.5 * len * params.drag_glide;
-                        f_thresh += 0.5 * len * b_mag * params.peierls_junction_100;
-                    }
-                } else {
-                    let b_hat = b_cart / b_mag.max(1e-12);
-                    let sin_char = t.cross(b_hat).norm().clamp(0.0, 1.0);
-                    let cos_char = t.dot(b_hat).abs().clamp(0.0, 1.0);
-                    let tau_p = params.peierls_screw * cos_char * cos_char
-                        + params.peierls_edge * sin_char * sin_char;
-                    drag_trans += 0.5 * len * params.drag_glide;
-                    drag_tang += 0.5 * len * params.drag_line;
-                    f_thresh += 0.5 * len * b_mag * tau_p;
-                }
-            }
-
-            if arms.len() == 2 && arms[0].plane == arms[1].plane && arms[0].b.add(arms[1].b).is_zero() {
-                let t0 = (self.node(arms[0].to).pos - pos_i).normalized().unwrap_or(Vec3::ZERO);
-                let t1 = (pos_i - self.node(arms[1].to).pos).normalized().unwrap_or(Vec3::ZERO);
-                avg_t = (t0 + t1).normalized().unwrap_or(Vec3::ZERO);
-            }
-
-            let (_rank, proj) = nullspace_projector(&normals);
-            let f_proj = proj.mul_vec(raw_f);
-
-            // Split projected force on smooth degree-2 nodes into tangential redistribution (`drag_line`, zero Peierls)
-            // and transverse physical glide (`drag_glide`, subject to Peierls lattice friction `f_thresh`)!
-            let f_tang_vec = avg_t * f_proj.dot(avg_t);
-            let f_glide_vec = f_proj - f_tang_vec;
-            let f_glide_mag = f_glide_vec.norm();
-
-            let v_tang = if drag_tang > 1e-15 && avg_t.norm_sq() > 0.5 {
-                proj.mul_vec(f_tang_vec / drag_tang)
-            } else {
-                Vec3::ZERO
-            };
-
-            let v_glide = if f_glide_mag > f_thresh && drag_trans > 1e-15 {
-                f_glide_vec * ((f_glide_mag - f_thresh) / (f_glide_mag * drag_trans))
-            } else {
-                Vec3::ZERO
-            };
-
-            self.node_mut(id).vel = v_glide + v_tang;
+        for id in self.active_node_ids() {
+            self.apply_node_mobility(id, sigma_ext, params);
         }
     }
 
@@ -1144,15 +1062,14 @@ impl DislocationNet {
     fn apply_node_mobility(&mut self, id: usize, sigma_ext: Mat3, params: &SimParams) {
         let pos_i = self.node(id).pos;
         let raw_f = self.node(id).force;
-        let arms = self.node(id).arms.clone();
+        let arms = &self.node(id).arms;
 
         let mut normals: Vec<Vec3> = Vec::with_capacity(arms.len() + 2);
         let mut drag_trans = 0.0f64;
         let mut drag_tang = 0.0f64;
         let mut f_thresh = 0.0f64;
-        let mut avg_t = Vec3::ZERO;
 
-        for arm in &arms {
+        for arm in arms {
             let pos_j = self.node(arm.to).pos;
             let seg = pos_j - pos_i;
             let len = seg.norm().max(1e-6);
@@ -1195,7 +1112,12 @@ impl DislocationNet {
             }
         }
 
-        if arms.len() == 2 && arms[0].plane == arms[1].plane && arms[0].b.add(arms[1].b).is_zero()
+        let (_, proj) = nullspace_projector(&normals);
+        // A small normal error in a neighbor's position must not tilt the
+        // tangential/transverse force split out of the allowed glide space.
+        let avg_t = if arms.len() == 2
+            && arms[0].plane == arms[1].plane
+            && arms[0].b.add(arms[1].b).is_zero()
         {
             let t0 = (self.node(arms[0].to).pos - pos_i)
                 .normalized()
@@ -1203,10 +1125,10 @@ impl DislocationNet {
             let t1 = (pos_i - self.node(arms[1].to).pos)
                 .normalized()
                 .unwrap_or(Vec3::ZERO);
-            avg_t = (t0 + t1).normalized().unwrap_or(Vec3::ZERO);
-        }
-
-        let (_rank, proj) = nullspace_projector(&normals);
+            proj.mul_vec(t0 + t1).normalized().unwrap_or(Vec3::ZERO)
+        } else {
+            Vec3::ZERO
+        };
         let f_proj = proj.mul_vec(raw_f);
 
         let f_tang_vec = avg_t * f_proj.dot(avg_t);
@@ -1214,7 +1136,7 @@ impl DislocationNet {
         let f_glide_mag = f_glide_vec.norm();
 
         let v_tang = if drag_tang > 1e-15 && avg_t.norm_sq() > 0.5 {
-            proj.mul_vec(f_tang_vec / drag_tang)
+            f_tang_vec / drag_tang
         } else {
             Vec3::ZERO
         };
@@ -1225,7 +1147,7 @@ impl DislocationNet {
             Vec3::ZERO
         };
 
-        self.node_mut(id).vel = v_glide + v_tang;
+        self.node_mut(id).vel = proj.mul_vec(v_glide + v_tang);
     }
 
     fn dissociate_4nodes(&mut self, sigma_ext: Mat3, params: &SimParams) {
@@ -1766,6 +1688,65 @@ mod tests {
     use crate::topology::extract_patterns;
 
     #[test]
+    fn tilted_neighbor_keeps_smooth_node_velocity_in_plane() {
+        let mut net = DislocationNet::new();
+        let plane = SlipPlane([1, -1, 0]);
+        let normal = plane.unit_normal().unwrap();
+        let left = net.alloc_node(-Vec3::Z * 10.0);
+        let mid = net.alloc_node(Vec3::ZERO);
+        let right = net.alloc_node(Vec3::Z * 10.0 + normal * 1e-7);
+        net.connect(left, mid, Burgers::B111_PPP, plane);
+        net.connect(mid, right, Burgers::B111_PPP, plane);
+        net.node_mut(mid).force = Vec3::new(1.0, 1.0, 1.0);
+        net.apply_node_mobility(mid, Mat3::ZERO, &SimParams::default());
+        let v = net.node(mid).vel;
+        assert!(v.z() > 0.0 && v.x() > 0.0);
+        assert!(v.dot(normal).abs() < 1e-14);
+    }
+
+    fn adjacent_glissile_loops() -> DislocationNet {
+        let mut net = DislocationNet::new();
+        let z = Vec3::Z * 30.0;
+        for (b, plane, offset) in [
+            (
+                Burgers::B111_PPP,
+                SlipPlane([1, -1, 0]),
+                Vec3::new(0.5, 0.5, 0.0),
+            ),
+            (
+                Burgers::new(1, -1, -1),
+                SlipPlane([1, 1, 0]),
+                Vec3::new(0.5, -0.5, 0.0),
+            ),
+        ] {
+            net.add_closed_loop(
+                &[offset - z, offset + z, offset * 80.0 + z, offset * 80.0 - z],
+                b,
+                Some(plane),
+            );
+        }
+        net
+    }
+
+    #[test]
+    fn core_contact_corrects_displacements_within_each_glide_plane() {
+        let net = adjacent_glissile_loops();
+        let mut dx = vec![Vec3::new(-0.25, -0.25, 0.0); 4];
+        dx.extend([Vec3::new(-0.25, 0.25, 0.0); 4]);
+        let proposed = dx.clone();
+        let scale = net.limit_core_overlap(&mut dx, &SimParams::default());
+        // Both near edges approached along y. Contact must act on both planes.
+        for id in [0, 4] {
+            assert!((dx[id] - proposed[id] * scale).norm() > 1e-3);
+        }
+        for id in net.active_node_ids() {
+            for arm in &net.node(id).arms {
+                assert!(dx[id].dot(arm.plane.unit_normal().unwrap()).abs() < 1e-14);
+            }
+        }
+    }
+
+    #[test]
     fn hopf_linked_distinct_burgers_loops_never_ghost_to_zero() {
         let p = SimParams {
             enable_cross_slip: false,
@@ -1798,27 +1779,8 @@ mod tests {
 
     #[test]
     fn aligned_attractive_cores_zip_a_conserved_100_junction() {
-        let mut net = DislocationNet::new();
+        let mut net = adjacent_glissile_loops();
         let p = SimParams::default();
-        for (b, plane, offset) in [
-            (
-                Burgers::B111_PPP,
-                SlipPlane([1, -1, 0]),
-                Vec3::new(0.5, 0.5, 0.0),
-            ),
-            (
-                Burgers::new(1, -1, -1),
-                SlipPlane([1, 1, 0]),
-                Vec3::new(0.5, -0.5, 0.0),
-            ),
-        ] {
-            let z = Vec3::Z * 30.0;
-            net.add_closed_loop(
-                &[offset - z, offset + z, offset * 80.0 + z, offset * 80.0 - z],
-                b,
-                Some(plane),
-            );
-        }
         net.handle_collisions_and_dissociations(Mat3::ZERO, &p);
         net.check_invariants().unwrap();
         assert!(net.segments().iter().any(|s| s.b.is_junction_100()));
