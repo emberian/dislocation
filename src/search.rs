@@ -504,6 +504,9 @@ pub fn run_stages(
                 if net.segments().len() > max_segments {
                     return Err(format!("segment cap exceeded ({})", max_segments));
                 }
+                if guard > 25_000 {
+                    return Err("stage step budget exceeded (stiff chatter)".to_string());
+                }
             }
         }
         net.check_invariants()?;
