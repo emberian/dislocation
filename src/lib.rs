@@ -1,3 +1,4 @@
+pub mod capacity;
 pub mod crystal;
 pub mod elasticity;
 pub mod network;
