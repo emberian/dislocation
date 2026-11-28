@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 fn usage() -> ! {
-    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | product seed scale regime steps | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
+    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | product seed scale regime steps | relax [steps] [seed] [scale] [regime] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
     std::process::exit(2)
 }
 
@@ -138,6 +138,20 @@ fn main() {
             if let Some(name) = filter {
                 assert!(seeds.iter().any(|s| &s.name == name), "unknown seed");
             }
+            let relax_scale = if cmd == "relax" {
+                args.get(4).map(|s| s.parse::<usize>().expect("scale"))
+            } else {
+                None
+            };
+            let relax_regime = if cmd == "relax" {
+                args.get(5).map(|s| s.parse::<usize>().expect("regime"))
+            } else {
+                None
+            };
+            assert!(
+                relax_scale.is_none_or(|s| [30, 60, 120].contains(&s))
+                    && relax_regime.is_none_or(|r| r < REGIMES.len())
+            );
             let mut tasks = Vec::new();
             for (i, s) in seeds.iter().enumerate() {
                 if filter.is_some_and(|f| f != &s.name) {
@@ -145,8 +159,11 @@ fn main() {
                 }
                 for scale in [30, 60, 120] {
                     for regime in 0..REGIMES.len() {
-                        if cmd == "relax"
-                            || (scale == scale_p
+                        if (cmd == "relax"
+                            && relax_scale.is_none_or(|s| s == scale)
+                            && relax_regime.is_none_or(|r| r == regime))
+                            || (cmd == "pulses"
+                                && scale == scale_p
                                 && regime == regime_p
                                 && s.physical_vertices() <= 4)
                         {
