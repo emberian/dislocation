@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 fn usage() -> ! {
-    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
+    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | product seed scale regime steps | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
     std::process::exit(2)
 }
 
@@ -68,6 +68,26 @@ fn main() {
             println!(
                 "coordinates {:?}\nplane normals {:?}",
                 cert.positions, cert.normals
+            );
+        }
+        Some("product") => {
+            if args.len() != 6 {
+                usage();
+            }
+            let all = seeds();
+            let seed = all
+                .iter()
+                .find(|s| s.name == args[2])
+                .expect("unknown seed");
+            let scale = args[3].parse().expect("scale");
+            let regime = args[4].parse().expect("regime");
+            let steps = args[5].parse().expect("step budget");
+            let t = trial(seed, scale, regime, steps);
+            let (first, status, dest) = dislocation::capacity::quench_product(&t, &all, steps);
+            println!("seed,initial_outcome,first_product,quench_outcome,final_product,first_frank,max_v,time");
+            println!(
+                "{},{:?},{first},{status:?},{dest},{:.8},{:.3e},{:.6}",
+                t.name, t.status, t.energy, t.speed, t.elapsed
             );
         }
         Some("seeds") => {

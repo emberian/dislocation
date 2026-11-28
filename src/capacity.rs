@@ -1061,6 +1061,7 @@ fn relax(
     max_steps: usize,
 ) -> (Outcome, f64) {
     let mut quiet = 0;
+    let mut quiet_graph: Option<Signature> = None;
     let mut residual = f64::INFINITY;
     for _ in 0..max_steps {
         net.step(Mat3::ZERO, p, dt(net));
@@ -1071,7 +1072,7 @@ fn relax(
         if initial.is_some_and(|init| !init.same(&s)) {
             return (Outcome::Reaction, f64::NAN);
         }
-        if min_len <= p.r_ann {
+        if initial.is_some() && min_len <= p.r_ann {
             return (Outcome::Core, f64::NAN);
         }
         // Evaluate at the corrected, post-reaction, remeshed coordinates.
@@ -1087,12 +1088,25 @@ fn relax(
             .map(|n| n.vel.norm())
             .fold(0., f64::max);
         if residual <= 1e-6 {
+            if quiet_graph
+                .as_ref()
+                .is_some_and(|previous| !previous.same(&s))
+            {
+                quiet = 0;
+            }
+            quiet_graph = Some(s);
             quiet += 1;
         } else {
             quiet = 0;
+            quiet_graph = None;
         }
         if quiet >= 3 {
-            return (Outcome::Arrest, residual);
+            let outcome = if min_len > p.r_ann {
+                Outcome::Arrest
+            } else {
+                Outcome::Core
+            };
+            return (outcome, residual);
         }
     }
     (Outcome::Unresolved, residual)
@@ -1110,18 +1124,22 @@ pub struct Trial {
     pub net: DislocationNet,
 }
 
+fn parameters(regime: usize) -> SimParams {
+    let (t, j) = REGIMES[regime];
+    SimParams {
+        peierls_screw: t,
+        peierls_edge: t,
+        peierls_junction_100: j,
+        ..SimParams::default()
+    }
+}
+
 pub fn trial(seed: &Seed, scale: usize, regime: usize, steps: usize) -> Trial {
     let mut net = seed.net.clone();
     for id in net.active_node_ids() {
         net.node_mut(id).pos = net.node(id).pos * scale as f64;
     }
-    let (t, j) = REGIMES[regime];
-    let p = SimParams {
-        peierls_screw: t,
-        peierls_edge: t,
-        peierls_junction_100: j,
-        ..SimParams::default()
-    };
+    let p = parameters(regime);
     let initial = signature(&net).0;
     let initial_energy = frank(&net);
     net.remesh(&p);
@@ -1219,13 +1237,7 @@ pub fn pulse(
     steps: usize,
 ) -> (Outcome, String) {
     assert_eq!(t.status, Outcome::Arrest);
-    let (a, b) = REGIMES[t.regime];
-    let p = SimParams {
-        peierls_screw: a,
-        peierls_edge: a,
-        peierls_junction_100: b,
-        ..SimParams::default()
-    };
+    let p = parameters(t.regime);
     let mut net = t.net.clone();
     let target = net.time + duration;
     let stress = stresses()[axis] * amplitude;
@@ -1248,23 +1260,39 @@ pub fn pulse(
     if status != Outcome::Arrest {
         return (status, "-".into());
     }
-    let s = signature(&net).0;
+    (status, product_name(&net, seeds))
+}
+
+fn product_name(net: &DislocationNet, seeds: &[Seed]) -> String {
+    let s = signature(net).0;
     if s.edges.is_empty() {
-        return (status, "empty".into());
+        return "empty".into();
     }
     for seed in seeds {
         if s.same(&signature(&seed.net).0) {
-            return (status, seed.name.split('.').next().unwrap().into());
+            return seed.name.split('.').next().unwrap().into();
         }
     }
-    // Preserve the identity of a newly discovered endpoint in the output.
     let key = canonical_edges(s.n, &s.edges);
-    (
-        status,
-        format!("graph{:?}-lk{:?}", key, s.links)
-            .replace(' ', "")
-            .replace(',', "/"),
-    )
+    format!("graph{:?}-lk{:?}", key, s.links)
+        .replace(' ', "")
+        .replace(',', "/")
+}
+
+/// Follow a rejected seed past its first topology change to a quiescent product.
+pub fn quench_product(t: &Trial, seeds: &[Seed], steps: usize) -> (String, Outcome, String) {
+    if matches!(t.status, Outcome::Invalid | Outcome::OutsideAlphabet) {
+        return ("-".into(), t.status, "-".into());
+    }
+    let first = product_name(&t.net, seeds);
+    let mut net = t.net.clone();
+    let outcome = relax(&mut net, &parameters(t.regime), None, steps).0;
+    let dest = if outcome == Outcome::Arrest {
+        product_name(&net, seeds)
+    } else {
+        "-".into()
+    };
+    (first, outcome, dest)
 }
 
 /// An integer solution of the branch chord/plane equations. Within each
