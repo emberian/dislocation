@@ -1,4 +1,5 @@
 pub mod capacity;
+pub mod catalogue;
 pub mod crystal;
 pub mod elasticity;
 pub mod front;
