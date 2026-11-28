@@ -243,7 +243,18 @@ mod contact_tests {
             n.pos = a.node(i).pos + (v[i] + n.vel) * (0.5 * dt_req);
         }
         assert!(gap(&old) > params.r_ann);
+        let starts = |i, j| [a.node(i).pos, a.node(j).pos];
+        let moves = |i, j| {
+            [
+                old.node(i).pos - a.node(i).pos,
+                old.node(j).pos - a.node(j).pos,
+            ]
+        };
+        let crossing =
+            crate::vec3::swept_intersection(starts(0, 1), moves(0, 1), starts(6, 7), moves(6, 7))
+                .unwrap();
         let dt = a.step(sig, &params, dt_req);
+        assert!((dt - dt_req * crossing).abs() < 1e-9);
         assert!(
             dt < dt_req && a.collision_merges > 0,
             "dt={dt}, contacts={}",

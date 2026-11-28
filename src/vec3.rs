@@ -361,6 +361,20 @@ pub fn segment_closest_points(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f64, f
                     t_val,
                     (p1 + d1 * s_val - (p2 + d2 * t_val)).norm_sq(),
                 );
+                // a*e-b*b can round to zero for distinct directions. The
+                // cross product still resolves an interior/interior crossing.
+                let n = d1.cross(d2);
+                let n2 = n.norm_sq();
+                if n2 > 0. {
+                    let cs = d2.cross(r).dot(n) / n2;
+                    let ct = d1.cross(r).dot(n) / n2;
+                    if (0.0..=1.0).contains(&cs) && (0.0..=1.0).contains(&ct) {
+                        let d = (p1 + d1 * cs - (p2 + d2 * ct)).norm_sq();
+                        if d < best.2 {
+                            best = (cs, ct, d);
+                        }
+                    }
+                }
                 for cand_s in [0.0, 1.0] {
                     let ct = ((b * cand_s + f) / e).clamp(0.0, 1.0);
                     let dist2 = (p1 + d1 * cand_s - (p2 + d2 * ct)).norm_sq();
@@ -515,7 +529,8 @@ pub(crate) fn swept_intersection(
                 }
             }
         }
-    } else {
+    }
+    if c.iter().any(|&x| x != 0.) {
         // The four endpoints are coplanar at intersection. Bracket every root
         // of the cubic scalar triple product between consecutive extrema.
         let f = |t: f64| ((c[3] * t + c[2]) * t + c[1]) * t + c[0];
@@ -550,6 +565,15 @@ pub(crate) fn swept_intersection(
 #[cfg(test)]
 mod sweep_tests {
     use super::*;
+    #[test]
+    fn shallow_angle_crossing_with_a_nearly_zero_triple_product() {
+        let z = Vec3::Z * 2e-6;
+        let tilt = Vec3::Y * 1e-9;
+        let b = [-Vec3::X - tilt + z, Vec3::X + tilt + z];
+        let hit = swept_intersection([-Vec3::X, Vec3::X], [Vec3::ZERO; 2], b, [-z * 2.; 2]);
+        assert!((hit.unwrap() - 0.5).abs() < 1e-9);
+    }
+
     #[test]
     fn skew_planar_and_collinear_first_contacts() {
         let a = [-Vec3::X, Vec3::X];
