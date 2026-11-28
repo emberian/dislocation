@@ -1,6 +1,7 @@
 """Measure zero-temperature elastic constants and check the accelerated force."""
 import csv
 import math
+import json
 from pathlib import Path
 import numpy as np
 from model import A0, CARBON, HH, N_ION, perfect, potential, run_lmp, start
@@ -64,9 +65,52 @@ write_dump all custom forces.""" + label + ".dump id fx fy fz modify sort id for
     result = dict(relative_rms_force=float(np.linalg.norm(df)/np.linalg.norm(f)),
                   max_force_error=float(np.linalg.norm(df,axis=1).max()),
                   delta_energy_per_ion=float(dt[0]), max_pressure_error=float(abs(dt[1:]).max()))
-    import json
     Path("force_check.json").write_text(json.dumps(result, indent=2)+"\n")
     if result["relative_rms_force"] > .001 or max(abs(dt)) > 1e-5:
+        raise RuntimeError(result)
+
+
+def longitudinal_mode(kappa):
+    """Compare an actual NVE oscillation with the infinite BCC harmonic sum."""
+    length=10*A0
+    q=2*math.pi/length
+    cutoff=24/kappa
+    M=math.ceil(cutoff/A0)
+    axis=np.arange(-M,M+1)
+    j,k=np.meshgrid(axis,axis,indexing="ij")
+    omega2=0.
+    for offset in (0,.5):
+        transverse=((j+offset)**2+(k+offset)**2)*A0**2
+        for i in axis:
+            x=(i+offset)*A0
+            rr=x*x+transverse
+            r=np.sqrt(rr[(rr>0)&(rr<cutoff**2)])
+            v=np.exp(-kappa*r)/r
+            vp=-(kappa+1/r)*v
+            vpp=((kappa+1/r)**2+1/r**2)*v
+            hessian=(vpp-vp/r)*(x/r)**2+vp/r
+            omega2+=np.sum(hessian)*(1-math.cos(q*x))
+    deck="\n".join([start(),perfect(10),potential(kappa,[length]*3),"run 0"])
+    def dump(tag):
+        return f"write_dump all custom wave-{tag}.dump id x fx modify sort id format float %.15g"
+    run_lmp("phonon",deck+"\n"+"\n".join([dump("ideal"),
+        f'variable mode atom "0.002*sin({q:.16g}*x)"',
+        "displace_atoms all move v_mode 0 0 units box","run 0",dump("initial"),
+        "timestep 0.08","fix motion all nve","run 8",dump("final")]))
+    initial,moved,final=[np.loadtxt(f"wave-{tag}.dump",skiprows=9) for tag in ("ideal","initial","final")]
+    wave=np.sin(q*initial[:,1])
+    def amplitude(frame):
+        dx=frame[:,1]-initial[:,1]
+        dx-=length*np.rint(dx/length)
+        return np.dot(wave,dx)
+    projected=-np.dot(wave,moved[:,2])/amplitude(moved)
+    angle=math.acos(amplitude(final)/amplitude(moved))/8
+    dynamic=2*math.sin(angle/2)/.08
+    result=dict(q_ai=q,analytic_omega_over_wp=float(math.sqrt(omega2/3)),
+                projected_force_omega_over_wp=float(math.sqrt(projected/3)),
+                nve_omega_over_wp=dynamic/math.sqrt(3),nve_steps=8,dt=.08)
+    Path("phonon.json").write_text(json.dumps(result,indent=2)+"\n")
+    if max(abs(projected/omega2-1),abs(dynamic**2/omega2-1))>.01:
         raise RuntimeError(result)
 
 
@@ -90,4 +134,5 @@ if __name__ == "__main__":
                     if name == "hh" and np.max(abs(reference/[.0220,.1699]-1))>.04:
                         raise RuntimeError("Reference moduli outside literature tolerance")
     force_check(CARBON)
+    longitudinal_mode(CARBON)
     Path("calibrated.ok").write_text("Elastic and displaced-crystal checks passed.\n")

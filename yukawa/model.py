@@ -62,9 +62,11 @@ kspace_modify gewald {ALPHA} mesh {mesh} order 6 diff ik"""
 def run_lmp(name, commands):
     """Persist the exact deck, log and child PID for each invocation."""
     Path(name + ".in").write_text(commands+"\n")
+    env = os.environ.copy()
+    env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
     with open(name + ".log", "w") as output:
         with subprocess.Popen([os.environ.get("LMP", "lmp"), "-log", "none", "-in",
-                               name + ".in"], stdout=output, stderr=subprocess.STDOUT) as p:
+                               name + ".in"], stdout=output, stderr=subprocess.STDOUT, env=env) as p:
             Path(name + ".pid").write_text(f"{p.pid}\n")
             status = p.wait()
     if status:
