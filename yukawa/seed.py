@@ -46,20 +46,20 @@ def dipole(r, lengths, screw):
     # compensating homogeneous stress. Transverse image forces cancel at
     # symmetry-related core positions in the ideal quadrupole.
     centers = [(fx*w+.13,fy*h+.21) for fy in (.25,.75) for fx in (.25,.75)]
-    for (cx,cy),charge in zip(centers,(1,-1,-1,1)):
-        # The argument of sin includes a common far-field linear term.
+    for ((cx1,cy),(cx2,_)),row_sign in [((centers[0],centers[1]),1),((centers[2],centers[3]),-1)]:
+        # Pair opposite cores on each glide row inside one 2pi-periodic ratio
+        # so the sin(theta/2) 4pi vertical branch cuts cancel identically.
+        t1 = 2*np.pi*(x-cx1)/w
+        t2 = 2*np.pi*(x-cx2)/w
         for image in range(-5,6):
-            theta = 2*np.pi*(x-cx)/w
             z = 2*np.pi*(y-cy-image*h)/w
-            phase = np.angle(np.sin((theta+1j*z)/2))
-            bx += charge*phase
+            bx += row_sign*np.angle(np.sin((t1+1j*z)/2)/np.sin((t2+1j*z)/2))
             if not screw:
-                den = np.cosh(z)-np.cos(theta)
-                # Periodic sum of xy/r^2, and of y^2/r^2, up to
-                # coordinate-independent constants in the dipole difference.
-                bx += charge*z*np.sin(theta)/(4*(1-nu)*den)
-                by += charge*(-(1-2*nu)*np.log(den)/(4*(1-nu))
-                              + z*np.sinh(z)/(4*(1-nu)*den))
+                for theta,charge in ((t1,row_sign),(t2,-row_sign)):
+                    den = np.cosh(z)-np.cos(theta)
+                    bx += charge*z*np.sin(theta)/(4*(1-nu)*den)
+                    by += charge*(-(1-2*nu)*np.log(den)/(4*(1-nu))
+                                  + z*np.sinh(z)/(4*(1-nu)*den))
     # Crossing a period along x intersects a branch cut for rows between
     # opposite cores, changing the displacement by one lattice vector.
     u[:,0] = B*bx/(2*np.pi)
@@ -103,13 +103,13 @@ def crossed_ribbons(pos,lengths):
         u=np.zeros(len(x))
         v=np.zeros(len(x))
         nu=.32
-        for cx,sign in [(0,1),(w/2,-1)]:
-            angle=2*np.pi*(x-cx)/w
-            for image in range(-5,6):
-                z=2*np.pi*(y-image*h)/w
+        t1,t2 = 2*np.pi*x/w, 2*np.pi*(x-w/2)/w
+        for image in range(-5,6):
+            z=2*np.pi*(y-image*h)/w
+            u+=np.angle(np.sin((t1+1j*z)/2)/np.sin((t2+1j*z)/2))
+            for angle,sign in ((t1,1),(t2,-1)):
                 den=np.cosh(z)-np.cos(angle)
-                u+=sign*(np.angle(np.sin((angle+1j*z)/2))
-                         +z*np.sin(angle)/(4*(1-nu)*den))
+                u+=sign*z*np.sin(angle)/(4*(1-nu)*den)
                 v+=sign*(-(1-2*nu)*np.log(den)+z*np.sinh(z)/den)/(4*(1-nu))
         # The neutral pair has one-half-period disregistry along y.
         u+=np.pi*y/h
@@ -120,8 +120,9 @@ def crossed_ribbons(pos,lengths):
 def make(kind, repeats=None, radius_b=8, junction="loops"):
     line = kind in ("screw","edge")
     if repeats is None:
-        # Approximately square transverse section with multiple line repeats.
-        repeats = {"screw":(10,30,18),"edge":(52,30,4)}.get(kind,(26,26,26))
+        # Approximately square transverse section with multiple line repeats;
+        # (32,32,32) keeps offset junction-loop rims clear of the boundary taper.
+        repeats = {"screw":(10,30,18),"edge":(52,30,4),"junction":(32,32,32)}.get(kind,(26,26,26))
     trans = TRANSLATIONS if line else np.eye(3)
     pos,lengths,axes = lattice(trans,repeats)
     reference = pos.copy()

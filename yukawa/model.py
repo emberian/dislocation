@@ -81,6 +81,7 @@ def start():
     return f"""units lj
 atom_style charge
 boundary p p p
+box tilt large
 package omp {threads}
 neighbor 0.35 bin
 neigh_modify every 1 delay 0 check yes"""

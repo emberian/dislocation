@@ -34,8 +34,8 @@ fn print_curve(witnesses: &Witnesses) {
             }
             println!(
                 "{e},{r},{f},{c},{:.4},{:.4}",
-                (f as f64).log2(),
-                (c as f64).log2()
+                if f == 0 { 0.0 } else { (f as f64).log2() },
+                if c == 0 { 0.0 } else { (c as f64).log2() }
             );
         }
     }

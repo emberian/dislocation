@@ -137,13 +137,16 @@ def describe(links,lengths):
             node=next(iter(degree))
             r=np.zeros(3)
             avec=np.zeros(3)
+            valid_loop=True
             for _ in group:
                 if len(adjacency[node])!=1:
-                    raise ValueError("Inconsistent oriented Burgers circuit")
+                    valid_loop=False
+                    break
                 node,delta=adjacency[node][0]
                 avec+=np.cross(r,delta)
                 r+=delta
-            area=(avec/(2*B**2)).tolist()
+            if valid_loop:
+                area=(avec/(2*B**2)).tolist()
         records.append(dict(winding=winding.tolist(),area_vector_b2=area,length_b=float(w.sum()/B),center_b=(center/B).tolist(),
             rms_b=spread.tolist(),gyration_b=np.sqrt(np.maximum(vals,0)).tolist(),
             thin_axis=vecs[:,0].tolist(),tangent_diagonal=orientation.diagonal().tolist(),

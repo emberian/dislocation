@@ -1069,6 +1069,16 @@ fn relax(
             return (outcome, f64::NAN);
         }
         let (s, min_len) = signature(net);
+        if initial.is_some()
+            && s.edges.iter().enumerate().any(|(idx, &(u, v, b))| {
+                u != v
+                    && s.edges[idx + 1..]
+                        .iter()
+                        .any(|&(x, y, c)| x == u && y == v && c == b.neg())
+            })
+        {
+            return (Outcome::OutsideAlphabet, f64::NAN);
+        }
         if initial.is_some_and(|init| !init.same(&s)) {
             return (Outcome::Reaction, f64::NAN);
         }
