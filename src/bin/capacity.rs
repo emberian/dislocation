@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 fn usage() -> ! {
-    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | embed from,to,bx,by,bz ... | seeds | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
+    eprintln!("usage: capacity census [vertex-cap] [branch-cap] | bound energy min-length | embed from,to,bx,by,bz ... | seeds | relax [steps] [seed] | pulses [steps] [scale] [regime] [norm] [duration] [seed]");
     std::process::exit(2)
 }
 
@@ -27,6 +27,24 @@ fn main() {
                     c.connected_frame, c.connected_cubic, c.pair_frame, c.pair_cubic
                 );
             }
+        }
+        Some("bound") => {
+            if args.len() != 4 {
+                usage();
+            }
+            let energy = args[2].parse().expect("Frank budget");
+            let ell = args[3].parse().expect("positive minimum branch length");
+            let envelope = dislocation::capacity::upper_bits(energy, ell);
+            let e = ((energy / ell).floor() as usize).min(9);
+            let (mut frame, mut cubic) = (0, 0);
+            if e > 0 {
+                for c in census(e, e).values() {
+                    frame += c.connected_frame + c.pair_frame;
+                    cubic += c.connected_cubic + c.pair_cubic;
+                }
+            }
+            println!("max_branches_in_shell,frame_upper,cubic_upper,untruncated_upper_bits");
+            println!("{e},{frame},{cubic},{envelope:.6}");
         }
         Some("embed") => {
             let edges: Vec<_> = args[2..]
